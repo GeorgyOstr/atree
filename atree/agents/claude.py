@@ -220,7 +220,8 @@ class Claude(Agent):
 
     def merge_argv(self, sid, name):
         # no tools of any kind, MCP servers included: it only writes
-        return ["claude", "-p", "--session-id", sid, "--name", name, "--strict-mcp-config", "--tools", ""]
+        return ["claude", "-p", "--session-id", sid, "--name", name, "--strict-mcp-config", "--tools", "",
+                "--model", "sonnet", "--effort", "medium"]
 
     def rename(self, s, title):
         # what Claude Code's own /rename leaves in the transcript; the last one counts

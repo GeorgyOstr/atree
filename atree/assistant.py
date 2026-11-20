@@ -7,13 +7,13 @@ import threading
 import time
 
 from . import ops
-from .aisearch import _collapse
 from .agents import BY_NAME, OpError
 from .agents.base import fmt_tokens, tildify
 from .fsutil import atomic_write
 from .scan import scan_all
 
 AGENT_DIR = os.path.join(ops.DATA, "agent")
+MAX_FOLDERS = 40  # folders listed in the guide; every talk is in tree.json
 APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "atree.py")
 
 GUIDE = """\
@@ -33,6 +33,9 @@ change anything once the user agrees.
   and file (its transcript, or its archive when archived).
 - `tasks.json` is the user's task notepad.
 - Read a transcript at its `file` path when you need the details.
+- `tree.json` is large: never read it whole. Query the rows you need with jq, e.g.
+    jq -r '.talks[] | select(.folder | endswith("/light")) | [.key, (.title // "")[:80], .updated, .prompts, .archived] | @tsv' tree.json
+    jq -r '.talks[] | select((.archived | not) and .prompts <= 1) | [.key, .folder, (.title // "")[:80]] | @tsv' tree.json
 
 ## How to change things
 
@@ -89,19 +92,21 @@ def status(talks, tasks, written):
     done = sum(bool(t.get("done")) for t in tasks)
     lines.append("Tasks: %d open, %d done" % (len(tasks) - done, done))
     lines += ["- [%s] %s" % ("x" if t.get("done") else " ", t.get("text", "")) for t in tasks]
-    lines += ["", "### Talks by folder", "",
-              "One line each, newest first: key · title · last active · prompts · tokens used · flags.", ""]
+    running = [t["key"] for t in talks if t["running"]]
+    lines += ["", "Running (can't be archived or moved): " + (", ".join(running) or "none")]
+    lines += ["", "### Folders", "",
+              "One line each, most recently active first: folder · talks (archived, running) · "
+              "last active · tokens used. Per-talk rows are in tree.json.", ""]
     order = sorted(folders, key=lambda f: max(t["updated"] or "" for t in folders[f]), reverse=True)
-    for f in order:
-        group = sorted(folders[f], key=lambda t: t["updated"] or "", reverse=True)
-        lines.append("#### %s (%d)" % (tildify(f), len(group)))
-        for t in group:
-            flags = (["RUNNING"] if t["running"] else []) + (["archived"] if t["archived"] else []) \
-                + (["sub of %s" % t["parent"]] if t["parent"] else [])
-            line = "- %s · %s · %s · %dp · %s" % (t["key"], _collapse(t["title"], 80), t["updated"] or "?",
-                                                 t["prompts"] or 0, fmt_tokens(t["total_tokens"]))
-            lines.append(line + (" · " + " ".join(flags) if flags else ""))
-        lines.append("")
+    for f in order[:MAX_FOLDERS]:
+        group = folders[f]
+        archived, live = sum(t["archived"] for t in group), sum(t["running"] for t in group)
+        last = max(t["updated"] or "" for t in group)
+        lines.append("- %s · %d (%d archived%s) · %s · %s" % (
+            tildify(f), len(group), archived, ", %d running" % live if live else "",
+            last[:10] or "?", fmt_tokens(sum(t["total_tokens"] or 0 for t in group))))
+    if len(order) > MAX_FOLDERS:
+        lines.append("- ... %d older folders: see tree.json" % (len(order) - MAX_FOLDERS))
     return "\n".join(lines).rstrip("\n")
 
 
