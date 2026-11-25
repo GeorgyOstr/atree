@@ -391,6 +391,17 @@ class RealAgents(HomeCase):
         with self.assertRaisesRegex(OpError, "archiving OpenCode talks isn't supported"):
             ops.archive("opencode:opencode-fixture")
 
+    def test_an_operation_scans_only_the_talks_agent(self):
+        make_all(self.home, self.project)
+        others = [mock.patch.object(a, "scan", return_value=[]) for a in ops.BY_NAME.values() if a.name != "claude"]
+        scans = [p.start() for p in others]
+        for p in others:
+            self.addCleanup(p.stop)
+        self.assertEqual(ops.rename("claude:claude-fixture", "New name"), "New name")
+        self.assertEqual([m.call_count for m in scans], [0] * len(scans))
+        with self.assertRaisesRegex(OpError, "session nope:x not found"):
+            ops.rename("nope:x", "y")
+
 
 class Resume(HomeCase):
     def test_resume_command(self):

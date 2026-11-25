@@ -4,10 +4,10 @@ import glob
 import json
 import os
 import re
-import shlex
 import shutil
 
 from . import base
+from .. import statusline
 from .base import Agent, OpError
 
 CLAUDE_DIR = base._env("CLAUDE_CONFIG_DIR", os.path.join(base.HOME, ".claude"))
@@ -310,14 +310,7 @@ def statusline_installed():
     except (OSError, ValueError):
         return False
     sl = cfg.get("statusLine") if isinstance(cfg, dict) else None
-    cmd = sl.get("command") if isinstance(sl, dict) else None
-    if not isinstance(cmd, str):
-        return False
-    try:
-        words = shlex.split(cmd)
-    except ValueError:
-        return False
-    return len(words) >= 2 and words[-1] == "--statusline" and os.path.basename(words[-2]) == "atree.py"
+    return statusline.is_ours(sl.get("command") if isinstance(sl, dict) else None)
 
 
 class Claude(Agent):

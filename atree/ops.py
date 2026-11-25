@@ -17,7 +17,6 @@ from .agents import BY_NAME, OpError
 from .agents import base
 from . import reattach
 from .fsutil import atomic_write
-from .scan import scan_all
 
 DATA = base.DATA
 ARCHIVE_DIR = os.path.join(DATA, "archive")
@@ -78,7 +77,9 @@ def archived():
 
 
 def _find(key):
-    for s in scan_all():
+    """Talk ``key`` as its agent lists it now; only that agent is scanned."""
+    agent = BY_NAME.get(key.split(":", 1)[0])
+    for s in agent.scan() if agent else ():
         if s["key"] == key:
             return s
     raise OpError("session %s not found" % key)
