@@ -6,6 +6,7 @@ Item {
     property bool dragging: false
     property bool anyDrag: false
     property real shift: 0
+    property bool animate: true
     readonly property bool done: task.done === true
     signal gripPressed()
     signal gripMoved(real dy)
@@ -15,7 +16,7 @@ Item {
     z: dragging ? 10 : 0
     transform: Translate { y: row.shift }
     Behavior on shift {
-        enabled: !row.dragging
+        enabled: row.animate && !row.dragging
         NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
     }
 

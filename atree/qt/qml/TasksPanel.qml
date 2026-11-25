@@ -22,6 +22,7 @@ SidePanel {
     property real dragDy: 0
     property real dragH: 0
     property bool settling: false
+    property bool snapping: false
 
     title: "Tasks"
     note: tasks.length === 0 ? "" : (openCount > 0 ? openCount + " open" : "all done")
@@ -34,12 +35,28 @@ SidePanel {
         function onTasksChanged() { panel.cancelDrag() }
     }
 
+    // keyed rows: a change elsewhere in the list keeps a row's open editor and its text
+    ListModel { id: taskModel }
+    function syncRows() { Ui.syncRows(taskModel, tasks, { text: "", done: false }) }
+    onTasksChanged: syncRows()
+    Component.onCompleted: syncRows()
+
+    // a failed add leaves the typed text in the entry
+    property bool addFailed: false
+    Connections {
+        target: backend
+        function onToast(message, bad) { if (bad) panel.addFailed = true }
+    }
+
     function cancelDrag() {
+        // rows go straight to their places: the list may have moved under them
         settle.stop()
+        snapping = true
         dragFrom = -1
         dragTo = -1
         dragDy = 0
         settling = false
+        snapping = false
     }
 
     function rowAt(i) { return rep.itemAt(i) }
@@ -116,8 +133,10 @@ SidePanel {
         enabled: !panel.folded
         placeholder: "Add a task…"
         onAccepted: {
+            panel.addFailed = false
             backend.addTask(text)
-            text = ""
+            if (!panel.addFailed)
+                text = ""
         }
         onEscaped: {
             text = ""
@@ -148,11 +167,12 @@ SidePanel {
             width: flick.width
             Repeater {
                 id: rep
-                model: panel.tasks
+                model: taskModel
                 TaskRow {
-                    required property var modelData
+                    required property var model
                     required property int index
-                    task: modelData
+                    task: ({ id: model.key, text: model.text, done: model.done })
+                    animate: !panel.snapping
                     width: listCol.width
                     dragging: panel.dragFrom === index
                     anyDrag: panel.dragFrom >= 0

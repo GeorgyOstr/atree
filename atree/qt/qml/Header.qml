@@ -17,6 +17,9 @@ Rectangle {
     // chips (and a chip drag in progress) alive until the list itself changes
     readonly property string agentsJson: JSON.stringify(backend.agents)
     readonly property var agentList: JSON.parse(agentsJson)
+    // usage blocks are keyed by agent: a usage refresh updates them in place, so a drag goes on
+    readonly property string usageKeysJson: JSON.stringify(backend.usage.map(g => g.key))
+    readonly property var usageKeys: JSON.parse(usageKeysJson)
 
     // one 66 px band when everything fits: chips + tool buttons over the age/sort toolbar, usage
     // blocks on the right spanning both; a narrow window moves the tools and usage below it
@@ -268,11 +271,11 @@ Rectangle {
             Layout.minimumWidth: implicitWidth
             Repeater {
                 id: usageRep
-                model: backend.usage
+                model: header.usageKeys
                 UsageGroup {
-                    required property var modelData
+                    required property string modelData
                     required property int index
-                    data_: modelData
+                    data_: backend.usage.find(g => g.key === modelData) || ({})
                     dragging: usageOrder.dragFrom === index
                     shift: usageOrder.shiftFor(index)
                     onDragStarted: usageOrder.begin(index)
@@ -284,7 +287,7 @@ Rectangle {
                 id: usageOrder
                 repeater: usageRep
                 spacing: usageRow.spacing
-                names: backend.usage.map(g => g.key)
+                names: header.usageKeys
             }
         }
     }

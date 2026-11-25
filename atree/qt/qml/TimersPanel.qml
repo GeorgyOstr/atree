@@ -17,6 +17,14 @@ SidePanel {
     note: unfired > 0 ? unfired + " running" : (items.length > 0 ? "done" : "")
     bodyHeight: 28 + (error ? 18 : 0) + 6 + rowsCol.implicitHeight + 8
 
+    // keyed rows: a countdown tick updates one row instead of rebuilding them all
+    ListModel { id: rowsModel }
+    function syncRows() {
+        Ui.syncRows(rowsModel, items, { label: "", when: "", alarm: false, fired: false, soon: false })
+    }
+    onItemsChanged: syncRows()
+    Component.onCompleted: syncRows()
+
     TextBox {
         id: entry
         x: 10
@@ -54,20 +62,25 @@ SidePanel {
         y: 28 + (panel.error ? 18 : 0) + 6
         width: parent.width - 12
         Repeater {
-            model: panel.items
+            model: rowsModel
             Rectangle {
                 id: trow
-                required property var modelData
+                required property string key
+                required property string label
+                required property string when
+                required property bool alarm
+                required property bool fired
+                required property bool soon
                 width: rowsCol.width
                 height: 24
                 radius: 6
-                color: modelData.fired ? Qt.rgba(0.949, 0.722, 0.294, 0.12) : (thover.hovered ? Theme.panel2 : "transparent")
+                color: trow.fired ? Qt.rgba(0.949, 0.722, 0.294, 0.12) : (thover.hovered ? Theme.panel2 : "transparent")
                 HoverHandler { id: thover }
                 Text {
                     id: icon
                     x: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    text: trow.modelData.alarm ? "⏰" : "⏱"
+                    text: trow.alarm ? "⏰" : "⏱"
                     font.pixelSize: 11
                     color: Theme.muted
                 }
@@ -78,30 +91,30 @@ SidePanel {
                     anchors.right: whenText.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
-                    text: trow.modelData.label ? trow.modelData.label : (trow.modelData.alarm ? "Alarm" : "Timer")
+                    text: trow.label ? trow.label : (trow.alarm ? "Alarm" : "Timer")
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.pixelSize: 12
-                    color: trow.modelData.label ? Theme.text : Theme.muted
+                    color: trow.label ? Theme.text : Theme.muted
                 }
                 Text {
                     id: whenText
                     anchors.right: parent.right
                     anchors.rightMargin: 28
                     anchors.verticalCenter: parent.verticalCenter
-                    text: trow.modelData.when
+                    text: trow.when
                     textFormat: Text.PlainText
                     font.pixelSize: 12
                     font.features: ({ "tnum": 1 })
-                    font.bold: trow.modelData.fired || trow.modelData.soon
-                    color: trow.modelData.fired ? Theme.warn : (trow.modelData.soon ? Theme.text : Theme.muted)
+                    font.bold: trow.fired || trow.soon
+                    color: trow.fired ? Theme.warn : (trow.soon ? Theme.text : Theme.muted)
                 }
                 RemoveButton {
-                    visible: thover.hovered || trow.modelData.fired
+                    visible: thover.hovered || trow.fired
                     anchors.right: parent.right
                     anchors.rightMargin: 9
                     anchors.verticalCenter: parent.verticalCenter
-                    onClicked: timers.remove(trow.modelData.id)
+                    onClicked: timers.remove(trow.key)
                 }
             }
         }
