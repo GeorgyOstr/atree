@@ -1,6 +1,7 @@
 """Adapters: parsing each agent's on-disk format, liveness, moves and the full scan."""
 import json
 import os
+import shutil
 import sqlite3
 import time
 import unittest
@@ -112,6 +113,34 @@ class ClaudeTests(HomeCase):
         spent = {}
         scan.scan_all([], spent)
         self.assertEqual(spent, {"claude": {local(TS): 7, local(day2): 11}})
+
+    def test_a_copied_account_adds_no_tokens(self):
+        prompt = {"type": "user", "cwd": "/w", "timestamp": TS, "message": {"content": "hi"}}
+        usage = {"type": "assistant", "timestamp": TS, "message": {"id": "msg_a", "usage": {"input_tokens": 5}}}
+        creds = json.dumps({"claudeAiOauth": {"accessToken": "t", "refreshToken": "r"}})
+        write(self.path(".claude", "projects", "-w", "a.jsonl"), jsonl(prompt, usage))
+        write(self.path(".claude", ".credentials.json"), creds)
+        shutil.copytree(self.path(".claude"), self.path(".claude-bak"))  # cp -r ~/.claude ~/.claude-bak
+        self.assertEqual(claude.Claude().unlisted_tdays(), {})
+        # signed in again since: other credentials, the same messages
+        write(self.path(".claude-bak", ".credentials.json"), creds.replace('"r"', '"r2"'))
+        self.assertEqual(claude.Claude().unlisted_tdays(), {})
+
+    def test_subagents_tokens_count_once(self):
+        usage = lambda mid, n: {"type": "assistant", "timestamp": TS, "isSidechain": True,  # noqa: E731
+                                "message": {"id": mid, "usage": {"input_tokens": n}}}
+        p = write(self.path(".claude", "projects", "-w", "a.jsonl"), jsonl(
+            {"type": "user", "cwd": "/w", "timestamp": TS, "message": {"content": "hi"}},
+            {"type": "assistant", "timestamp": TS, "message": {"id": "msg_a", "usage": {"input_tokens": 5}}}))
+        write(os.path.join(p[:-6], "subagents", "agent-1.jsonl"), jsonl(usage("msg_s", 100), usage("msg_a", 5)))
+        run = os.path.join(p[:-6], "subagents", "workflows", "wf_1")
+        write(os.path.join(run, "agent-2.jsonl"), jsonl(usage("msg_w", 1000)))
+        write(os.path.join(run, "journal.jsonl"), jsonl({"type": "result"}))
+        [t] = claude.Claude().scan()
+        self.assertEqual((t["agents"], t["tokens"], t["tdays"]), (2, 1105, {base.local_day(base.iso_to_epoch(TS)): 1105}))
+        with open(os.path.join(run, "agent-2.jsonl"), "a") as f:  # a running agent: the next scan sees it
+            f.write(jsonl(usage("msg_x", 10)))
+        self.assertEqual(claude.Claude().scan()[0]["tokens"], 1115)
 
     def test_g_core_9_malformed_lines_are_silent(self):
         good = {"type": "user", "cwd": "/w", "timestamp": TS, "message": {"content": "ok"}}
