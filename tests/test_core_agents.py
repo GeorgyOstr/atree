@@ -94,6 +94,25 @@ class ClaudeTests(HomeCase):
             f.write(json.dumps({"type": "custom-title", "customTitle": "Mine"}, separators=(",", ":")) + "\n")
         self.assertEqual(claude.Claude().scan()[0]["title"], "Mine")
 
+    def test_other_accounts_tokens_count_but_are_not_listed(self):
+        day2 = "2026-01-02T12:00:00Z"
+        prompt = {"type": "user", "cwd": "/w", "timestamp": TS, "message": {"content": "hi"}}
+        usage = lambda mid, n, ts: {"type": "assistant", "timestamp": ts,  # noqa: E731
+                                    "message": {"id": mid, "usage": {"input_tokens": n}}}
+        write(self.path(".claude", "projects", "-w", "a.jsonl"), jsonl(prompt, usage("msg_a", 5, TS)))
+        write(self.path(".claude2", "projects", "-w", "b.jsonl"),
+              jsonl(prompt, usage("msg_b", 7, TS), usage("msg_c", 11, day2)))
+        os.makedirs(self.path(".claude1"))
+        os.symlink(self.path(".claude", "projects"), self.path(".claude1", "projects"))  # shared
+        for d in (".claude1", ".claude2"):
+            write(self.path(d, ".credentials.json"), "{}")
+        self.assertEqual([t["id"] for t in claude.Claude().scan()], ["a"])
+        local = lambda ts: base.local_day(base.iso_to_epoch(ts))  # noqa: E731
+        self.assertEqual(claude.Claude().unlisted_tdays(), {local(TS): 7, local(day2): 11})
+        spent = {}
+        scan.scan_all([], spent)
+        self.assertEqual(spent, {"claude": {local(TS): 7, local(day2): 11}})
+
     def test_g_core_9_malformed_lines_are_silent(self):
         good = {"type": "user", "cwd": "/w", "timestamp": TS, "message": {"content": "ok"}}
         p = write(self.path(".claude", "projects", "-w", "s1.jsonl"),

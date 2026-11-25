@@ -37,6 +37,10 @@ class Agent:
     def scan(self):
         return []
 
+    def unlisted_tdays(self):
+        """Tokens per local day spent in talks scan() doesn't list (another account's)."""
+        return {}
+
     def resume_command(self, s):
         raise OpError("%s sessions can't be resumed from here" % self.label)
 

@@ -147,6 +147,43 @@ def _finish(st):
     return out
 
 
+def _parse(projects, live):
+    """(session id, path, project dir name, parsed info, stat) of each talk under ``projects``."""
+    parsed = []
+    for proj in os.scandir(projects):
+        if not proj.is_dir():
+            continue
+        for path in glob.glob(os.path.join(glob.escape(proj.path), "*.jsonl")):
+            try:
+                info, st = base.cached_lines(path, _init, _step, _finish)
+            except OSError:
+                continue
+            sid = os.path.basename(path)[:-6]
+            if info["first_msg"] is None and info["ai"] is None and sid not in live:
+                continue
+            parsed.append((sid, path, proj.name, info, st))
+    return parsed
+
+
+def _oldest_first(parsed):
+    return sorted(parsed, key=lambda p: (p[3]["first"] or "", p[0]))
+
+
+def _own_tdays(ordered):
+    """{session id: tokens per local day}; ``ordered`` oldest first. A forked talk repeats its
+    parent's messages: each one counts in the earliest talk only."""
+    tdays, counted = {}, set()
+    for sid, _p, _n, info, _st in ordered:
+        own = dict(info["tdays"])
+        for mid, (day, n) in info["mids"].items():
+            if mid in counted:
+                own[day] = own.get(day, 0) - n
+            else:
+                counted.add(mid)
+        tdays[sid] = {d: n for d, n in own.items() if n > 0}
+    return tdays
+
+
 def _registered():
     """(session id, pid, record) for each well-formed entry of Claude's process registry."""
     for path in glob.glob(os.path.join(glob.escape(CLAUDE_LIVE), "*.json")):
@@ -258,22 +295,9 @@ class Claude(Agent):
         if not os.path.isdir(CLAUDE_PROJECTS):
             return []
         live = live_sessions()
-        parsed = []
-        for proj in os.scandir(CLAUDE_PROJECTS):
-            if not proj.is_dir():
-                continue
-            for path in glob.glob(os.path.join(glob.escape(proj.path), "*.jsonl")):
-                try:
-                    info, st = base.cached_lines(path, _init, _step, _finish)
-                except OSError:
-                    continue
-                sid = os.path.basename(path)[:-6]
-                if info["first_msg"] is None and info["ai"] is None and sid not in live:
-                    continue
-                parsed.append((sid, path, proj.name, info, st))
-        # a forked talk repeats its parent's messages: each message belongs to, and its tokens
-        # count in, the earliest talk only
-        ordered = sorted(parsed, key=lambda p: (p[3]["first"] or "", p[0]))
+        parsed = _parse(CLAUDE_PROJECTS, live)
+        # a forked talk repeats its parent's messages: each message belongs to the earliest talk
+        ordered = _oldest_first(parsed)
         needed = {p[3]["ext_parent"] for p in parsed} - {None}
         owner = {}
         for sid, _p, _n, info, _st in ordered:
@@ -282,15 +306,7 @@ class Claude(Agent):
             for u in needed & info["uuids"]:
                 owner[u] = sid
             needed -= info["uuids"]
-        tdays, counted = {}, set()
-        for sid, _p, _n, info, _st in ordered:
-            own = dict(info["tdays"])
-            for mid, (day, n) in info["mids"].items():
-                if mid in counted:
-                    own[day] = own.get(day, 0) - n
-                else:
-                    counted.add(mid)
-            tdays[sid] = {d: n for d, n in own.items() if n > 0}
+        tdays = _own_tdays(ordered)
         talks = []
         for sid, path, projname, info, st in parsed:
             companion = path[:-6]
@@ -313,6 +329,23 @@ class Claude(Agent):
                 live=lv is not None, live_status=lv["status"] if lv else None,
                 context=info["context"], tokens=info["tokens"], tdays=tdays[sid]))
         return talks
+
+    def unlisted_tdays(self):
+        """Tokens per local day of the other accounts' talks (~/.claude2, ...); a sibling whose
+        projects dir is this one's (a symlink) is counted once."""
+        from .. import claude_usage
+        seen = {os.path.realpath(CLAUDE_PROJECTS)}
+        out = {}
+        for d in claude_usage.account_dirs(CLAUDE_DIR):
+            projects = os.path.join(d, "projects")
+            real = os.path.realpath(projects)
+            if real in seen or not os.path.isdir(projects):
+                continue
+            seen.add(real)
+            for days in _own_tdays(_oldest_first(_parse(projects, ()))).values():
+                for day, n in days.items():
+                    out[day] = out.get(day, 0) + n
+        return out
 
     def move(self, s, target):
         src = s["path"]

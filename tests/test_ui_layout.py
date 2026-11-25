@@ -284,6 +284,17 @@ class ActivityTest(unittest.TestCase):
         self.assertEqual(today["date"], "2026-10-15")
         self.assertTrue(next(d for w in g["weeks"] for d in w if d["date"] == "2026-10-16")["future"])
 
+    def test_tokens_add_other_accounts(self):
+        talks = [S.talk("a", "/p", NOW, tdays={"2026-10-06": 30})]
+        other = {"claude": {"2026-10-06": 5, "2026-10-07": 2}, "codex": {"2026-10-06": 9}}
+        g = L.activity_grid(talks, [("claude", "Claude"), ("codex", "Codex")], datetime.date(2026, 10, 15),
+                            "tokens", other)
+        n = {d["date"]: d["n"] for w in g["weeks"] for d in w}
+        self.assertEqual((n["2026-10-06"], n["2026-10-07"]), ({"claude": 35}, {"claude": 2}))
+        self.assertEqual(g["months"][1]["totals"], {"claude": 37})
+        prompts = L.activity_grid(talks, [("claude", "Claude")], datetime.date(2026, 10, 15), "prompts", other)
+        self.assertEqual(prompts["months"][1]["totals"], {"claude": 0})
+
 
 class UsageTest(unittest.TestCase):
     def test_pan18_note(self):

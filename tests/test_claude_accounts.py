@@ -47,6 +47,8 @@ class Accounts(unittest.TestCase):
         talks = [{"tool": "claude", "tdays": {"2026-11-19": 5, "2026-11-13": 7, "2026-11-12": 100}},
                  {"tool": "codex", "tdays": {"2026-11-18": 3}}]
         self.assertEqual(L.week_tokens(talks, today), {"claude": 12, "codex": 3})
+        other = {"claude": {"2026-11-18": 1000, "2026-11-01": 9}, "gemini": {"2026-11-19": 4}}
+        self.assertEqual(L.week_tokens(talks, today, other), {"claude": 1012, "codex": 3, "gemini": 4})
 
 
 class Fixes(unittest.TestCase):

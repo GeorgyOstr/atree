@@ -659,9 +659,10 @@ def under(path, base):
 ACTIVITY_METRICS = ("prompts", "tokens")
 
 
-def activity_grid(talks, agents, today, metric="prompts"):
+def activity_grid(talks, agents, today, metric="prompts", spent=None):
     """``agents``: [(name, label)] in the user's order; ``today``: a date;
-    ``metric``: count prompts or tokens spent per day."""
+    ``metric``: count prompts or tokens spent per day; ``spent``: {agent: tokens per day} of
+    talks not in ``talks`` (another account's), added to the tokens."""
     field = "tdays" if metric == "tokens" else "days"
     first_this = today.replace(day=1)
     first_last = (first_this - _dt.timedelta(days=1)).replace(day=1)
@@ -679,6 +680,10 @@ def activity_grid(talks, agents, today, metric="prompts"):
             continue
         for iso, n in (token_days(t) if field == "tdays" else t.get(field) or {}).items():
             if isinstance(n, (int, float)) and not isinstance(n, bool):
+                per[tool][iso] = per[tool].get(iso, 0) + int(n)
+    for tool, days in (spent or {}).items() if field == "tdays" else ():
+        if tool in per:
+            for iso, n in days.items():
                 per[tool][iso] = per[tool].get(iso, 0) + int(n)
     weeks, peak = [], {n: 1 for n in names}
     totals = {first_last.month: {n: 0 for n in names}, first_this.month: {n: 0 for n in names}}
@@ -775,14 +780,15 @@ def token_days(t):
     return {d: int(total * n / whole) for d, n in counts.items()} if whole else {}
 
 
-def week_tokens(talks, today):
-    """Tokens each agent spent over the last 7 days (today included), from the talks' per-day counts."""
+def week_tokens(talks, today, spent=None):
+    """Tokens each agent spent over the last 7 days (today included), from the talks' per-day counts
+    plus ``spent`` ({agent: tokens per day} of talks not listed, another account's)."""
     days = {(today - _dt.timedelta(days=i)).isoformat() for i in range(7)}
     out = {}
-    for t in talks:
-        for iso, n in token_days(t).items():
+    for tool, td in [(t.get("tool"), token_days(t)) for t in talks] + list((spent or {}).items()):
+        for iso, n in td.items():
             if iso in days and isinstance(n, (int, float)) and not isinstance(n, bool):
-                out[t.get("tool")] = out.get(t.get("tool"), 0) + int(n)
+                out[tool] = out.get(tool, 0) + int(n)
     return out
 
 
