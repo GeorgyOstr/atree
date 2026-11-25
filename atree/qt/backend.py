@@ -21,6 +21,7 @@ from atree.qt.tasks import TaskList
 
 SCAN_EVERY = 4000
 USAGE_EVERY = 60000
+TASK_LINGER = 5000  # ms a ticked task stays in the list before it is removed
 
 
 def collect():
@@ -159,6 +160,7 @@ class Backend(QObject):
         self._usage_force = False  # a forced fetch asked for while one was in flight
         self._ops = ThreadPoolExecutor(1, thread_name_prefix="atree-ops")
         self._tasks = TaskList(self.tasksChanged.emit, lambda m: self.toast.emit(m, True))
+        self._ticked = {}  # task id -> its pending removal timer
 
         self._scan_timer = QTimer(self)
         self._scan_timer.setInterval(SCAN_EVERY)
@@ -987,6 +989,22 @@ class Backend(QObject):
     @Slot(str, bool)
     def setTaskDone(self, tid, done):
         self._tasks.set_done(tid, done)
+        old = self._ticked.pop(tid, None)
+        if old is not None:
+            old.stop()
+            old.deleteLater()
+        if done:
+            # a ticked task goes after TASK_LINGER unless it is unticked first
+            timer = self._ticked[tid] = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._drop_ticked(tid))
+            timer.start(TASK_LINGER)
+
+    def _drop_ticked(self, tid):
+        timer = self._ticked.pop(tid, None)
+        if timer is not None:
+            timer.deleteLater()
+        self._tasks.remove_if_done(tid)
 
     @Slot(str, str)
     def editTask(self, tid, text):

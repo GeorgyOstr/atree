@@ -126,6 +126,9 @@ class TaskList:
     def remove(self, tid):
         self._edit(lambda items: [t for t in items if t["id"] != tid])
 
+    def remove_if_done(self, tid):
+        self._edit(lambda items: [t for t in items if t["id"] != tid or not t.get("done")])
+
     def clear_done(self):
         self._edit(lambda items: [t for t in items if not t.get("done")])
 

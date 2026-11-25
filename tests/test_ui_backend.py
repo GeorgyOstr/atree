@@ -735,6 +735,24 @@ class TasksTest(unittest.TestCase):
         b.clearDoneTasks()
         self.assertEqual([t["text"] for t in self.disk()], ["second", "third"])
 
+    def test_ticked_task_goes_after_linger_unless_unticked(self):
+        from atree.qt import backend as backend_mod
+        b = self.b
+        for text in ("keep", "go"):
+            b.addTask(text)
+        keep, go = [t["id"] for t in b.tasks]
+        with mock.patch.object(backend_mod, "TASK_LINGER", 50):
+            b.setTaskDone(keep, True)
+            b.setTaskDone(go, True)
+            S.pump(20)
+            b.setTaskDone(keep, False)      # unticked in time: it stays
+            S.pump(20)
+            self.assertEqual(len(b.tasks), 2)
+            S.pump(60)
+        self.assertEqual([t["text"] for t in b.tasks], ["keep"])
+        self.assertEqual([t["text"] for t in self.disk()], ["keep"])
+        self.assertEqual(b._ticked, {})
+
     def test_task8_save_failure(self):
         b, rec = self.b, self.rec
         b.addTask("keep")
