@@ -16,6 +16,7 @@ def _env(name, default):
 HOME = os.path.expanduser("~")
 DATA = os.path.join(_env("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "atree")
 BACKUPS = os.path.join(DATA, "backups")
+BACKUP_DAYS = 30  # a backup older than this goes when the next one is made
 
 TAIL = 64  # bytes of fingerprint kept before the committed offset
 
@@ -381,7 +382,19 @@ def backup(paths, label):
             shutil.copytree(p, target, dirs_exist_ok=True, symlinks=True)
         elif os.path.isfile(p):
             shutil.copy2(p, target)
+    _prune_backups(time.time() - BACKUP_DAYS * 86400)
     return dest
+
+
+def _prune_backups(before):
+    """Remove the backups last written before ``before`` (epoch seconds)."""
+    for e in os.scandir(BACKUPS):
+        try:
+            time.strptime(e.name[:16], "%Y%m%d-%H%M%S-")
+            if e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < before:
+                shutil.rmtree(e.path, ignore_errors=True)
+        except (ValueError, OSError):  # not one of ours, or gone meanwhile
+            continue
 
 
 def remap(value, old, new):

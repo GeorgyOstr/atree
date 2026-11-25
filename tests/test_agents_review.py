@@ -191,6 +191,19 @@ class BackupReview(HomeCase):
         with open(os.path.join(first, "t.jsonl")) as f:
             self.assertEqual(f.read(), "one\n")
 
+    def test_old_backups_go_when_a_new_one_is_made(self):
+        p = write(self.path("t.jsonl"), "one\n")
+        backups = {}
+        for name, age in (("20250101-000000-move-a", 400), ("20261101-000000-move-b", 1), ("notes", 400)):
+            backups[name] = write(os.path.join(base.BACKUPS, name, "t.jsonl"), "x")
+            t = time.time() - age * 86400
+            os.utime(os.path.dirname(backups[name]), (t, t))
+        old, recent, other = backups.values()
+        new = base.backup([p], "move-c")
+        self.assertFalse(os.path.exists(os.path.dirname(old)))
+        for kept in (recent, other, os.path.join(new, "t.jsonl")):
+            self.assertTrue(os.path.exists(kept), kept)
+
 
 if __name__ == "__main__":
     unittest.main()
