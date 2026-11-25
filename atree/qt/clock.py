@@ -393,7 +393,7 @@ class Agenda(QObject):
                 if ev["allday"]:
                     s, e = date.fromisoformat(ev["start"]), date.fromisoformat(ev["end"])
                     for i, d in enumerate((today, tomorrow)):
-                        if s <= d < e:
+                        if s <= d < max(e, s + timedelta(days=1)):  # zero-length: that day
                             groups[i].append({"head": False, "title": ev["title"], "color": color,
                                               "uid": "%s/%s/%s/%d" % (cid, ev["uid"], ev["start"], i),
                                               "time": "all day", "now": False, "sort": 0})

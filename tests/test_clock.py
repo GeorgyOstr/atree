@@ -696,6 +696,15 @@ class AgendaView(AgendaCase):
             self.assertEqual(len(a.events), rows)
         self.assertEqual(self.fetches, [])
 
+    def test_zero_length_all_day_event(self):
+        self.clock[0] = ts(9, day=25)
+        self.calendars_file("c1")
+        self.cache_file({"c1": {"at": self.clock[0], "events": [
+            {"uid": "z", "title": "zero", "start": "2026-11-25", "end": "2026-11-25", "allday": True},
+            {"uid": "o", "title": "one", "start": "2026-11-25", "end": "2026-11-26", "allday": True}]}})
+        a = self.make()
+        self.assertEqual(sorted(r["title"] for r in a.events), ["Today", "one", "zero"])
+
     def test_R_ag_04_R_ag_11_R_ag_12_fetch_round(self):
         self.clock[0] = 1000
         self.calendars_file("c1")
