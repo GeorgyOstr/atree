@@ -122,6 +122,21 @@ class Fixes(unittest.TestCase):
             got = claude_usage.account(self.dir, NOW + 400, down)
         self.assertEqual([b["used"] for b in got["bars"]], [20.0])
 
+    def test_a_failed_call_is_reported_once_per_cause(self):
+        import io
+        from contextlib import redirect_stdout
+        def fail(msg):
+            def call(token):
+                raise OSError(msg)
+            return call
+        out = io.StringIO()
+        with redirect_stdout(out):
+            for i, why in enumerate(("HTTP Error 401: Unauthorized",) * 2 + ("offline",)):
+                claude_usage.account(self.dir, NOW + i * claude_usage.BACKOFF, fail(why))
+        self.assertEqual(out.getvalue().splitlines(), [
+            "atree: claude1's usage can't be fetched: HTTP Error 401: Unauthorized",
+            "atree: claude1's usage can't be fetched: offline"])
+
     def test_failure_with_nothing_known_backs_off(self):
         calls = []
         def down(token):

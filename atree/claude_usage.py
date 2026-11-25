@@ -22,6 +22,7 @@ WINDOWS = (("five_hour", "session (5h)", 18000), ("seven_day", "week", 604800))
 
 _lock = threading.Lock()
 _cache = {}  # account dir -> (checked at, result, fetched ok)
+_told = {}  # account dir -> the last fetch failure printed
 
 
 def name_of(d):
@@ -131,6 +132,15 @@ def _current(result, now):
     return dict(result, bars=bars)
 
 
+def _tell(d, msg):
+    """Print ``msg`` once until account ``d`` fails differently: a revoked token isn't offline."""
+    with _lock:
+        if _told.get(d) == msg:
+            return
+        _told[d] = msg
+    print(msg)
+
+
 def account(d, now, fetch=None, creds=None):
     """One account's usage, or None when nothing is known about it.
 
@@ -148,9 +158,10 @@ def account(d, now, fetch=None, creds=None):
             result = {"name": name_of(d), "bars": bars, "credits": credits, "observed_at": now}
             with _lock:
                 _cache[d] = (now, result, True)
+                _told.pop(d, None)
             return result
-        except Exception:  # offline, rate limited, changed reply: the status line still knows
-            pass
+        except Exception as e:  # offline, rate limited, changed reply: the status line still knows
+            _tell(d, "atree: %s's usage can't be fetched: %s" % (name_of(d), str(e) or type(e).__name__))
     # no fresh reply: whichever is newer, the status line or the last reply (credits only come
     # from replies)
     last = hit[1] if hit else None
