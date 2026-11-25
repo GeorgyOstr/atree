@@ -104,6 +104,39 @@ class TimerRowsTest(unittest.TestCase):
         v.close()
 
 
+class DetailsPanelTest(unittest.TestCase):
+    def test_short_window_scrolls_the_details_above_the_buttons(self):
+        b = S.make_backend()
+        cwd = "/w/" + "/".join(["a-rather-long-folder-name"] * 8)
+        b.apply_scan([S.talk("a", cwd, NOW, branch="feature/" + "x" * 120)])
+        v = S.View(b, size=(900, 500))
+        b.select("claude:a", False)
+        S.pump(300)
+        details = v.find("detailsPanel")
+        self.assertGreaterEqual(child(details, "promptWell").height(), 60)
+        buttons = child(details, "detailsButtons")
+        scroll = child(details, "detailsScroll")
+        self.assertLessEqual(S.scene_rect(scroll).bottom(), S.scene_rect(buttons).top())
+        self.assertGreater(scroll.property("contentHeight"), scroll.height())
+        self.assertEqual(v.all_warnings(), [])
+        v.close()
+
+    def test_prompt_scroll_starts_at_the_top_for_a_new_selection(self):
+        b = S.make_backend()
+        long = "\n".join("line %d" % i for i in range(200))
+        b.apply_scan([S.talk("a", "/w/a", NOW, first_msg=long), S.talk("b", "/w/a", NOW - 1, first_msg=long)])
+        v = S.View(b)
+        b.select("claude:a", False)
+        S.pump(300)
+        prompt = v.find("detailsPrompt")
+        flick = prompt.parentItem().parentItem()
+        flick.setProperty("contentY", 300)
+        b.select("claude:b", False)
+        S.pump(100)
+        self.assertEqual(flick.property("contentY"), 0)
+        v.close()
+
+
 class UsageRowTest(unittest.TestCase):
     def test_usage_refresh_keeps_the_blocks_and_the_drag(self):
         b = S.make_backend()
