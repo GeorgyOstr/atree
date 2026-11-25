@@ -156,6 +156,29 @@ class FitAnimationTest(unittest.TestCase):
         v.close()
 
 
+class ArchivedShortcutTest(unittest.TestCase):
+    def test_c_copies_nothing_for_an_archived_talk(self):
+        b = S.make_backend()
+        b.setFilter("archived", True)
+        b.apply_scan([S.talk("a", "/w/a", NOW), S.talk("old", "/w/a", NOW - 10, archived=True)])
+        spawned = []
+        b._spawn = lambda job, done: spawned.append(job)
+        v = S.View(b)
+        S.pump(300)
+        v.find("treeCanvas").forceActiveFocus()
+        b.select("claude:old", False)
+        S.pump(50)
+        QTest.keyClick(v.win, Qt.Key_C)
+        S.pump(50)
+        self.assertEqual(spawned, [])
+        b.select("claude:a", False)
+        S.pump(50)
+        QTest.keyClick(v.win, Qt.Key_C)
+        S.pump(50)
+        self.assertEqual(len(spawned), 1)
+        v.close()
+
+
 class UsageRowTest(unittest.TestCase):
     def test_usage_refresh_keeps_the_blocks_and_the_drag(self):
         b = S.make_backend()
