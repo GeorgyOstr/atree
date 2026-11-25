@@ -94,22 +94,23 @@ def _index():
         key = (CODEX_DB, _file_key(CODEX_DB), _file_key(CODEX_DB + "-wal"))
         if key[1] is not None and key == _index_cache["key"]:
             return _index_cache["value"]
-        rows, edges, ok = _read_index()
-        if not ok:  # e.g. locked: keep the last good read and retry on the next scan
+        rows, edges, err = _read_index()
+        if err:  # e.g. locked: keep the last good read and retry on the next scan
+            print("atree: %s: %s" % (CODEX_DB, err))
             return _index_cache["value"] or (rows, edges)
         _index_cache["key"], _index_cache["value"] = key, (rows, edges)
         return _index_cache["value"]
 
 
 def _read_index():
-    """(rows, edges, ok); ok is False when a database error cut the read short."""
+    """(rows, edges, error); error is the database error that cut the read short, or None."""
     rows, edges = {}, {}
     if not os.path.exists(CODEX_DB):
-        return rows, edges, True
+        return rows, edges, None
     try:
         con = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(CODEX_DB), uri=True, timeout=2)
-    except sqlite3.Error:
-        return rows, edges, False
+    except sqlite3.Error as e:
+        return rows, edges, str(e) or type(e).__name__
     try:
         con.row_factory = sqlite3.Row
         cols = {r[1] for r in con.execute("PRAGMA table_info(threads)")}
@@ -122,11 +123,11 @@ def _read_index():
         if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_spawn_edges'").fetchone():
             for parent, child in con.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"):
                 edges[child] = parent
-    except sqlite3.Error:
-        return rows, edges, False
+    except sqlite3.Error as e:
+        return rows, edges, str(e) or type(e).__name__
     finally:
         con.close()
-    return rows, edges, True
+    return rows, edges, None
 
 
 def _update_index(sql, args):

@@ -1,9 +1,11 @@
 """Adapter regressions: appends, prompt blocks, liveness, index checks, usage and backups."""
+import io
 import json
 import os
 import sqlite3
 import time
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from support import HomeCase, TS, jsonl, make_codex, write
@@ -134,8 +136,11 @@ class CodexReview(HomeCase):
         with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
             self.assertIs(codex._index(), good)  # the last good read, not an empty one
         codex._index_cache.update(key=None, value=None)
-        with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
+        out = io.StringIO()
+        with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")), \
+                redirect_stdout(out):
             self.assertEqual(codex._index(), ({}, {}))
+        self.assertEqual(out.getvalue(), "atree: %s: locked\n" % codex.CODEX_DB)  # not silently empty
         self.assertIsNone(codex._index_cache["key"])
         with mock.patch.object(codex.sqlite3, "connect", side_effect=real) as connect:
             self.assertIn("known", codex._index()[0])  # retried once the lock clears
