@@ -275,7 +275,7 @@ class TimersView(ViewCase):
         self.store({"id": "a", "due": 1600}, {"id": "", "due": 5}, None)
         t.reload()
         self.assertEqual([r["id"] for r in t.items], ["a"])
-        with mock.patch.object(timers, "load", side_effect=AssertionError("reloaded")):
+        with mock.patch.object(timers, "_read", side_effect=AssertionError("reloaded")):
             t.reload()
 
     def test_R_tv_02_claim_and_notify(self):
@@ -409,8 +409,20 @@ class TimersView(ViewCase):
         self.assertEqual([r["id"] for r in t.items], ["b"])
         self.assertEqual([x["id"] for x in timers.load()], ["b"])
         with mock.patch.object(timers, "atomic_write", side_effect=OSError("disk full")):
-            t.remove("b")
+            self.assertEqual(t.remove("b"), "can't save timers: disk full")
         self.assertEqual([r["id"] for r in t.items], ["b"])
+        self.assertEqual(t.remove("b"), "")
+
+    def test_unreadable_file_keeps_the_timers_and_retries(self):
+        self.store({"id": "a", "due": 2000})
+        t = self.make()
+        self.store({"id": "a", "due": 2000}, {"id": "b", "due": 3000})
+        os.utime(timers.FILE, ns=(1, 1))
+        with mock.patch.object(timers, "open", side_effect=PermissionError(13, "denied"), create=True):
+            t.reload()
+        self.assertEqual([r["id"] for r in t.items], ["a"])
+        t.reload()
+        self.assertEqual([r["id"] for r in t.items], ["a", "b"])
 
 
 # ---------------------------------------------------------------- calendars list / cache
