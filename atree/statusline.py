@@ -96,12 +96,19 @@ def _is_default(config_dir):
     return os.path.realpath(config_dir) == os.path.realpath(default)
 
 
+def _tag(config_dir):
+    """A file-name part for one config dir: two dirs of one name under different parents differ,
+    aliases of one dir share it."""
+    real = os.path.realpath(config_dir)
+    name = os.path.basename(real).lstrip(".") or "account"
+    return "%s-%s" % (name, hashlib.sha256(real.encode()).hexdigest()[:8])
+
+
 def limits_path(config_dir):
     """Each account (CLAUDE_CONFIG_DIR) keeps its own file; ~/.claude keeps the original name."""
     if _is_default(config_dir):
         return LIMITS
-    name = os.path.basename(os.path.normpath(config_dir)).lstrip(".") or "account"
-    return os.path.join(CACHE, "claude-limits-%s.json" % name)
+    return os.path.join(CACHE, "claude-limits-%s.json" % _tag(config_dir))
 
 
 def next_path(config_dir):
@@ -109,10 +116,7 @@ def next_path(config_dir):
     so installing for one account doesn't overwrite another's; ~/.claude keeps the original name."""
     if _is_default(config_dir):
         return NEXT
-    real = os.path.realpath(config_dir)  # aliases of one dir share one file
-    name = os.path.basename(real).lstrip(".") or "account"
-    tag = hashlib.sha256(real.encode()).hexdigest()[:8]
-    return os.path.join(DATA, "statusline-next-%s-%s.json" % (name, tag))
+    return os.path.join(DATA, "statusline-next-%s.json" % _tag(config_dir))
 
 
 def limits(path=None):

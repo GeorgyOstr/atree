@@ -225,6 +225,13 @@ class Install(HomeCase):
         os.symlink(real, alias)
         self.assertEqual(statusline.next_path(alias), statusline.next_path(real))
 
+    def test_accounts_of_one_name_in_two_places_keep_their_own_limits(self):
+        a, b = self.path("x", ".claude2"), self.path("y", ".claude2")
+        self.assertNotEqual(statusline.limits_path(a), statusline.limits_path(b))
+        os.makedirs(a)
+        os.symlink(a, self.path("x", ".claude-alias"))
+        self.assertEqual(statusline.limits_path(self.path("x", ".claude-alias")), statusline.limits_path(a))
+
     def test_R_sl_12_other_kinds(self):
         for original in ({"type": "static", "text": "hi", "padding": 2}, {"command": "untyped"}, "plain string", None):
             self.put_settings({"other": True, "statusLine": original})
