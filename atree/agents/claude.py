@@ -266,11 +266,27 @@ def _registered():
             yield sid, pid, rec
 
 
+def _alive(pid, rec):
+    """The registered process still runs: its pid is taken and, when the record says when it
+    started, by a process that started then (a crashed Claude's pid can be reused)."""
+    if not base.pid_alive(pid):
+        return False
+    start = rec.get("procStart")
+    if not isinstance(start, str) or not start.isdigit():
+        return True
+    try:
+        with open(os.path.join(base.PROC, str(pid), "stat"), "rb") as f:
+            fields = f.read().rpartition(b")")[2].split()
+    except OSError:
+        return True
+    return len(fields) < 20 or fields[19].decode() == start  # field 22, the start time
+
+
 def live_sessions():
     """{session id: {"status": str}} for registered Claude processes still running."""
     live = {}
     for sid, pid, rec in _registered():
-        if base.pid_alive(pid):
+        if _alive(pid, rec):
             status = rec.get("status")
             live[sid] = {"status": status if isinstance(status, str) and status else "running"}
     return live
@@ -317,7 +333,7 @@ class Claude(Agent):
         return "claude --resume %s" % s["id"]
 
     def live_pid(self, s):
-        return next((pid for sid, pid, _ in _registered() if sid == s["id"] and base.pid_alive(pid)), None)
+        return next((pid for sid, pid, rec in _registered() if sid == s["id"] and _alive(pid, rec)), None)
 
     def ask_argv(self):
         return ["claude", "-p", "--no-session-persistence", "--model", "haiku"]

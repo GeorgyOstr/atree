@@ -57,6 +57,17 @@ class ClaudeTests(HomeCase):
         [t] = claude.Claude().scan()
         self.assertEqual((t["key"], t["live"], t["live_status"]), ("claude:fixture", True, "waiting"))
 
+    def test_a_reused_pid_is_not_the_registered_claude(self):
+        make_claude(self.home, self.project, sid="fixture")
+        pid = os.getpid()
+        write(os.path.join(base.PROC, str(pid), "stat"), "%d (claude) S 1 1 1 0" % pid + " 0" * 14 + " 777 0 0\n")
+        self.registry("r", {"sessionId": "fixture", "pid": pid, "procStart": "123"})
+        self.assertEqual(claude.live_sessions(), {})
+        self.assertIsNone(claude.Claude().live_pid({"id": "fixture"}))
+        self.registry("r", {"sessionId": "fixture", "pid": pid, "procStart": "777"})
+        self.assertEqual(list(claude.live_sessions()), ["fixture"])
+        self.assertEqual(claude.Claude().live_pid({"id": "fixture"}), pid)
+
     def test_r_claude_2_bad_pids_never_probed(self):
         make_claude(self.home, self.project, sid="fixture")
         for i, pid in enumerate((0, -1, -123, True, False)):

@@ -209,11 +209,20 @@ def session_pid(s):
             continue
         for fd in fds:
             try:
-                if os.readlink(os.path.join(fd_dir, fd)) == path:
+                if os.readlink(os.path.join(fd_dir, fd)) == path and _writes(pid, fd):
                     return pid
             except OSError:
                 pass
     return None
+
+
+def _writes(pid, fd):
+    """Process ``pid`` opened ``fd`` for writing: an agent does, a viewer (tail -f, less) doesn't."""
+    with open(os.path.join(PROC, str(pid), "fdinfo", fd), "rb") as f:
+        for line in f:
+            if line.startswith(b"flags:"):
+                return (int(line.split()[1], 8) & os.O_ACCMODE) in (os.O_WRONLY, os.O_RDWR)
+    return False
 
 
 def stat_key(st):
