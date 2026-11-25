@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -908,7 +909,7 @@ class CompressTest(unittest.TestCase):
         self.states = []
         self.b.compressChanged.connect(lambda: self.states.append(dict(self.b.compressState)))
         self.spawned = []
-        self.b._spawn = lambda fn, done, *args: self.spawned.append((fn, done, args))
+        self.b._submit = lambda pool, fn, done, *args: self.spawned.append((fn, done, args))
         self.refreshes = []
         self.b.refresh = lambda: self.refreshes.append(1)
 
@@ -961,6 +962,29 @@ class CompressTest(unittest.TestCase):
         b.clearCompressReport()
         b.clearCompressReport()
         self.assertEqual((b.compressReport, len(self.states)), ({}, 10))
+
+    def test_compress_and_undo_run_on_threads_joined_at_exit(self):
+        # a daemon thread dies silently at exit, before compress archives the originals
+        b = self.b
+        vars(b).pop("_spawn", None)
+        vars(b).pop("_submit", None)
+        daemon = []
+        b.compressor = lambda *a: daemon.append(threading.current_thread().daemon) or {"merged": [], "errors": []}
+        b.uncompressor = lambda *a: daemon.append(threading.current_thread().daemon) or {
+            "restored": [], "dropped": [], "errors": []}
+        b.compressFolder("/p")
+        for _ in range(100):
+            if daemon and not b.compressState:
+                break
+            S.pump(20)
+        old = [S.talk(k, "/p", NOW, archived=True, merged_into="claude:m", merged_at=NOW - 60) for k in ("one", "two")]
+        b.apply_scan([S.talk("m", "/p", NOW)] + old)
+        b.undoCompress("/p")
+        for _ in range(100):
+            if len(daemon) == 2 and b.compressState.get("/p") != "busy":
+                break
+            S.pump(20)
+        self.assertEqual(daemon, [False, False])
 
     def test_report_says_what_changed_and_goes_with_an_undo(self):
         b = self.b

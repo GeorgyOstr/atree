@@ -160,6 +160,8 @@ class Backend(QObject):
         self._usage_busy = False
         self._usage_force = False  # a forced fetch asked for while one was in flight
         self._ops = ThreadPoolExecutor(1, thread_name_prefix="atree-ops")
+        # not a daemon thread: quitting mid-merge must still let compress archive the originals
+        self._compress_pool = ThreadPoolExecutor(1, thread_name_prefix="atree-compress")
         self._tasks = TaskList(self.tasksChanged.emit, lambda m: self.toast.emit(m, True))
         self._ticked = {}  # task id -> its pending removal timer
 
@@ -221,6 +223,7 @@ class Backend(QObject):
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._usage_pool.shutdown(wait=False, cancel_futures=True)
         self._ops.shutdown(wait=False)
+        self._compress_pool.shutdown(wait=False)
 
     # ------------------------------------------------------------ settings
 
@@ -890,7 +893,8 @@ class Backend(QObject):
         if not self._compress_start(path):
             return
         note = lambda text: self._post(lambda t: self.toast.emit(t, False), text)  # noqa: E731
-        self._spawn(self.compressor, lambda r: self.compress_done(a.label, r, path), a.name, path, sessions, note)
+        self._submit(self._compress_pool, self.compressor, lambda r: self.compress_done(a.label, r, path),
+                     a.name, path, sessions, note)
 
     def compress_done(self, label, result, path=""):
         if isinstance(result, Exception):
@@ -920,7 +924,7 @@ class Backend(QObject):
     def undoCompress(self, path):
         if self._compress_state.get(path) != "undo" or not self._compress_start(path):
             return
-        self._spawn(self.uncompressor, lambda r: self.undo_done(r, path), path)
+        self._submit(self._compress_pool, self.uncompressor, lambda r: self.undo_done(r, path), path)
 
     def undo_done(self, result, path=""):
         if isinstance(result, Exception):
