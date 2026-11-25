@@ -141,6 +141,7 @@ export default class AtreeDesktop extends Extension {
         if (!cfg || !nonEmpty(cfg.python) || !nonEmpty(cfg.app))
             return;
         const argv = [cfg.python, cfg.app, '--widget'];
+        this._spawnedAt = nowMs();
         try {
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
             // GNOME 49+ dropped X11 along with this function: no answer means Wayland
@@ -158,11 +159,10 @@ export default class AtreeDesktop extends Extension {
             }
         } catch (e) {
             console.error(`atree: starting the widget failed: ${e}`);
-            this._proc = null;
-            this._client = null;
+            // the executable may come back (an upgrade in progress): retry like a quick exit
+            this._onExit();
             return;
         }
-        this._spawnedAt = nowMs();
         const wait = new Gio.Cancellable();
         this._wait = wait;
         this._proc.wait_async(wait, (proc, res) => {
