@@ -137,6 +137,25 @@ class DetailsPanelTest(unittest.TestCase):
         v.close()
 
 
+class FitAnimationTest(unittest.TestCase):
+    def test_zoom_during_fit_is_not_undone(self):
+        b = S.make_backend()
+        b.apply_scan([S.talk("a%d" % i, "/w/c%d" % i, NOW - i) for i in range(6)])
+        v = S.View(b)
+        S.pump(500)
+        tree, world = v.find("treeCanvas"), v.find("world")
+        world.setProperty("scale", 2.0)
+        world.setProperty("x", -300)
+        S.qml_eval(tree, "fit(false)")
+        self.assertTrue(tree.property("fitting"))
+        S.pump(80)
+        S.qml_eval(tree, "zoomAt(200, 200, 1.4)")
+        zoomed = (world.property("scale"), world.property("x"), world.property("y"))
+        S.pump(600)
+        self.assertEqual((world.property("scale"), world.property("x"), world.property("y")), zoomed)
+        v.close()
+
+
 class UsageRowTest(unittest.TestCase):
     def test_usage_refresh_keeps_the_blocks_and_the_drag(self):
         b = S.make_backend()
