@@ -527,7 +527,7 @@ class CompressTest(unittest.TestCase):
         talks = [S.talk("a", "/w/b", NOW), S.talk("b", "/w/b", NOW), S.talk("c", "/w/c", NOW)]
         b.apply_scan(talks)
         spawned = []
-        b._spawn = lambda fn, done, *args: spawned.append((fn, done, args))
+        b._submit = lambda pool, fn, done, *args: spawned.append((fn, done, args))
         b.refresh = lambda: None
         v = S.View(b)
         self.addCleanup(v.close)

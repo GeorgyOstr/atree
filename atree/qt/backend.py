@@ -21,13 +21,14 @@ from atree.qt.tasks import TaskList
 
 SCAN_EVERY = 4000
 USAGE_EVERY = 60000
+TASK_LINGER = 5000  # ms a ticked task stays in the list before it is removed
 
 
 def collect():
     """One refresh: scanned talks plus archive-index entries, and adapter errors."""
     from atree.scan import scan_all
-    errors = []
-    talks = scan_all(errors)
+    errors, spent = [], {}
+    talks = scan_all(errors, spent)
     for t in talks:
         t["archived"] = False
     try:
@@ -40,7 +41,7 @@ def collect():
         # mid-archive/restore (or after a failed removal) the files are still there: the scan wins
         if isinstance(entry, dict) and key not in scanned:
             talks.append(dict(entry, key=key, archived=True, live=False, live_status=None))
-    return talks, errors
+    return talks, errors, spent
 
 
 def fetch_usage(force=False):
@@ -122,6 +123,7 @@ class Backend(QObject):
 
         self._filters, self.dirs, self.cards, self._order = L.load_settings(self._read_settings(), self._agent_names)
         self.talks = []
+        self._spent = {}  # {agent: tokens per day} of other accounts' talks
         self._by_key = {}
         self.ranks = L.Ranks()
         self.selection = set()
@@ -158,7 +160,10 @@ class Backend(QObject):
         self._usage_busy = False
         self._usage_force = False  # a forced fetch asked for while one was in flight
         self._ops = ThreadPoolExecutor(1, thread_name_prefix="atree-ops")
+        # not a daemon thread: quitting mid-merge must still let compress archive the originals
+        self._compress_pool = ThreadPoolExecutor(1, thread_name_prefix="atree-compress")
         self._tasks = TaskList(self.tasksChanged.emit, lambda m: self.toast.emit(m, True))
+        self._ticked = {}  # task id -> its pending removal timer
 
         self._scan_timer = QTimer(self)
         self._scan_timer.setInterval(SCAN_EVERY)
@@ -218,6 +223,7 @@ class Backend(QObject):
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._usage_pool.shutdown(wait=False, cancel_futures=True)
         self._ops.shutdown(wait=False)
+        self._compress_pool.shutdown(wait=False)
 
     # ------------------------------------------------------------ settings
 
@@ -259,8 +265,9 @@ class Backend(QObject):
         else:
             self.apply_scan(*result)
 
-    def apply_scan(self, talks, errors=(), failure=None):
-        """Scan completion (also the seam tests feed synthetic results through)."""
+    def apply_scan(self, talks, errors=(), spent=None, failure=None):
+        """Scan completion (also the seam tests feed synthetic results through); ``spent``:
+        {agent: tokens per day} of talks not listed (another account's)."""
         self._scanning = False
         # each error is shown once while it lasts; one that goes away and comes back is shown again
         if failure is not None:
@@ -273,13 +280,14 @@ class Backend(QObject):
             self._error_once("scan failed: %s" % failure)
         self._seen_errors = current
         if failure is None:
-            talks = list(talks)
+            talks, spent = list(talks), dict(spent or {})
             minute = int(self.clock() // 60)  # age labels and the age filter have minute resolution
             before = dict(self.ranks.as_dict())
-            same = talks == self.talks and minute == self._scan_minute and not self._after_op
+            same = (talks == self.talks and spent == self._spent and minute == self._scan_minute
+                    and not self._after_op)
             self._scan_minute = minute
             if not same:
-                self.talks = talks
+                self.talks, self._spent = talks, spent
                 self._by_key = {t["key"]: t for t in self.talks}
                 self._agents = self._agents_here()
                 self._activity = self._compute_activity()
@@ -316,7 +324,7 @@ class Backend(QObject):
     def _compute_activity(self):
         talks = [t for t in self.talks if self._enabled(t.get("tool"))]
         return L.activity_grid(talks, [(a.name, a.label) for a in self._ordered()], self._today(),
-                               self._filters.get("activity", "prompts"))
+                               self._filters.get("activity", "prompts"), self._spent)
 
     # ------------------------------------------------------------ layout
 
@@ -885,7 +893,8 @@ class Backend(QObject):
         if not self._compress_start(path):
             return
         note = lambda text: self._post(lambda t: self.toast.emit(t, False), text)  # noqa: E731
-        self._spawn(self.compressor, lambda r: self.compress_done(a.label, r, path), a.name, path, sessions, note)
+        self._submit(self._compress_pool, self.compressor, lambda r: self.compress_done(a.label, r, path),
+                     a.name, path, sessions, note)
 
     def compress_done(self, label, result, path=""):
         if isinstance(result, Exception):
@@ -915,7 +924,7 @@ class Backend(QObject):
     def undoCompress(self, path):
         if self._compress_state.get(path) != "undo" or not self._compress_start(path):
             return
-        self._spawn(self.uncompressor, lambda r: self.undo_done(r, path), path)
+        self._submit(self._compress_pool, self.uncompressor, lambda r: self.undo_done(r, path), path)
 
     def undo_done(self, result, path=""):
         if isinstance(result, Exception):
@@ -972,7 +981,7 @@ class Backend(QObject):
 
     def _update_usage(self):
         groups = [g for g in L.usage_groups(self._usage_raw, [(a.name, a.label) for a in self._ordered()],
-                                            self.clock(), L.week_tokens(self.talks, self._today()))
+                                            self.clock(), L.week_tokens(self.talks, self._today(), self._spent))
                   if self._enabled(g["key"])]
         if groups != self._usage:
             self._usage = groups
@@ -987,6 +996,22 @@ class Backend(QObject):
     @Slot(str, bool)
     def setTaskDone(self, tid, done):
         self._tasks.set_done(tid, done)
+        old = self._ticked.pop(tid, None)
+        if old is not None:
+            old.stop()
+            old.deleteLater()
+        if done:
+            # a ticked task goes after TASK_LINGER unless it is unticked first
+            timer = self._ticked[tid] = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._drop_ticked(tid))
+            timer.start(TASK_LINGER)
+
+    def _drop_ticked(self, tid):
+        timer = self._ticked.pop(tid, None)
+        if timer is not None:
+            timer.deleteLater()
+        self._tasks.remove_if_done(tid)
 
     @Slot(str, str)
     def editTask(self, tid, text):

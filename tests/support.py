@@ -22,6 +22,7 @@ def paths_for(home):
     data = os.path.join(home, "data", "atree")
     return [
         (base, "HOME", home), (base, "DATA", data), (base, "BACKUPS", os.path.join(data, "backups")),
+        (base, "PROC", os.path.join(home, "proc")),  # no host process is taken for a test's talk
         (ops, "DATA", data), (ops, "ARCHIVE_DIR", os.path.join(data, "archive")),
         (ops, "ARCHIVE_INDEX", os.path.join(data, "archive", "index.json")),
         (ops, "TASKS_FILE", os.path.join(data, "tasks.json")),

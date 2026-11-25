@@ -109,7 +109,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "C"
-        enabled: win.keysFree && win.hasCurrent
+        enabled: win.keysFree && win.hasCurrent && !win.current.archived
         onActivated: backend.copyResume(win.current.key)
     }
     Shortcut {

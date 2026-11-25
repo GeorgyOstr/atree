@@ -3,6 +3,7 @@ import ctypes
 import errno
 import math
 import os
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -224,10 +225,15 @@ class Timers(QObject):
 
     def reload(self, *_):
         m = _mtime(timers.FILE)
-        if m != self._seen:
-            self._seen = m
-            self.timers = timers.load()
-            self.tick()
+        if m == self._seen:
+            return
+        try:  # an unreadable file keeps the timers shown; the next reload tries again
+            self.timers = timers._read()[0]
+        except OSError as e:
+            print("atree: can't read timers: %s" % e, file=sys.stderr)
+            return
+        self._seen = m
+        self.tick()
 
     def tick(self, now=None):
         now = _now() if now is None else now
@@ -284,13 +290,15 @@ class Timers(QObject):
         self.tick()
         return ""
 
-    @Slot(str)
+    @Slot(str, result=str)
     def remove(self, timer_id):
         try:
             self.timers, self._seen = timers.edit(lambda ts: [t for t in ts if t["id"] != timer_id], stamp=True)
-        except OSError:
-            pass
+        except OSError as e:
+            print("atree: can't save timers: %s" % e, file=sys.stderr)
+            return "can't save timers: %s" % e
         self.tick()
+        return ""
 
     def shutdown(self):
         self._sleeper.close()
@@ -385,7 +393,7 @@ class Agenda(QObject):
                 if ev["allday"]:
                     s, e = date.fromisoformat(ev["start"]), date.fromisoformat(ev["end"])
                     for i, d in enumerate((today, tomorrow)):
-                        if s <= d < e:
+                        if s <= d < max(e, s + timedelta(days=1)):  # zero-length: that day
                             groups[i].append({"head": False, "title": ev["title"], "color": color,
                                               "uid": "%s/%s/%s/%d" % (cid, ev["uid"], ev["start"], i),
                                               "time": "all day", "now": False, "sort": 0})

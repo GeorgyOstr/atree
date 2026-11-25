@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -137,7 +138,7 @@ class ScanTest(unittest.TestCase):
         index = {"claude:a": dict(t, archive="/x.tar.gz"), "claude:b": dict(S.talk("b", "/p", NOW))}
         with mock.patch("atree.scan.scan_all", return_value=[dict(t)]), \
                 mock.patch.object(ops, "archived", return_value=index):
-            talks, _ = backend_mod.collect()
+            talks = backend_mod.collect()[0]
         self.assertEqual(sorted((x["key"], x["archived"]) for x in talks),
                          [("claude:a", False), ("claude:b", True)])
 
@@ -146,7 +147,7 @@ class ScanTest(unittest.TestCase):
         t = S.talk("a", "/p", NOW)
         with mock.patch("atree.scan.scan_all", return_value=[dict(t)]), \
                 mock.patch.object(ops, "archived", side_effect=ops.OpError("the archive index can't be read")):
-            talks, errors = backend_mod.collect()
+            talks, errors, _spent = backend_mod.collect()
         self.assertEqual([x["key"] for x in talks], ["claude:a"])
         self.assertEqual(errors, ["the archive index can't be read"])
 
@@ -472,6 +473,19 @@ class DropTest(unittest.TestCase):
 
 
 class AgentToggleTest(unittest.TestCase):
+    def test_other_accounts_tokens_reach_usage_and_activity(self):
+        b = backend()
+        today = b._today().isoformat()
+        talks = [S.talk("a", "/p", NOW, tdays={today: 1000})]
+        b.apply_scan(talks)
+        b.apply_usage({"claude": {"bars": [{"label": "week", "used": 10}], "observed_at": NOW}, "at": NOW})
+        self.assertEqual(b.usage[0]["tokens"], "1K")
+        b.apply_scan([dict(t) for t in talks], (), {"claude": {today: 2000}})  # only another account moved
+        self.assertEqual(b.usage[0]["tokens"], "3K")
+        b.setFilter("activity", "tokens")
+        day = next(d for w in b.activity["weeks"] for d in w if d["today"])
+        self.assertEqual(day["n"], {"claude": 3000})
+
     def test_srch10_and_pan19(self):
         b = backend()
         b._askable = {"claude", "codex"}
@@ -735,6 +749,24 @@ class TasksTest(unittest.TestCase):
         b.clearDoneTasks()
         self.assertEqual([t["text"] for t in self.disk()], ["second", "third"])
 
+    def test_ticked_task_goes_after_linger_unless_unticked(self):
+        from atree.qt import backend as backend_mod
+        b = self.b
+        for text in ("keep", "go"):
+            b.addTask(text)
+        keep, go = [t["id"] for t in b.tasks]
+        with mock.patch.object(backend_mod, "TASK_LINGER", 50):
+            b.setTaskDone(keep, True)
+            b.setTaskDone(go, True)
+            S.pump(20)
+            b.setTaskDone(keep, False)      # unticked in time: it stays
+            S.pump(20)
+            self.assertEqual(len(b.tasks), 2)
+            S.pump(60)
+        self.assertEqual([t["text"] for t in b.tasks], ["keep"])
+        self.assertEqual([t["text"] for t in self.disk()], ["keep"])
+        self.assertEqual(b._ticked, {})
+
     def test_task8_save_failure(self):
         b, rec = self.b, self.rec
         b.addTask("keep")
@@ -877,7 +909,7 @@ class CompressTest(unittest.TestCase):
         self.states = []
         self.b.compressChanged.connect(lambda: self.states.append(dict(self.b.compressState)))
         self.spawned = []
-        self.b._spawn = lambda fn, done, *args: self.spawned.append((fn, done, args))
+        self.b._submit = lambda pool, fn, done, *args: self.spawned.append((fn, done, args))
         self.refreshes = []
         self.b.refresh = lambda: self.refreshes.append(1)
 
@@ -930,6 +962,29 @@ class CompressTest(unittest.TestCase):
         b.clearCompressReport()
         b.clearCompressReport()
         self.assertEqual((b.compressReport, len(self.states)), ({}, 10))
+
+    def test_compress_and_undo_run_on_threads_joined_at_exit(self):
+        # a daemon thread dies silently at exit, before compress archives the originals
+        b = self.b
+        vars(b).pop("_spawn", None)
+        vars(b).pop("_submit", None)
+        daemon = []
+        b.compressor = lambda *a: daemon.append(threading.current_thread().daemon) or {"merged": [], "errors": []}
+        b.uncompressor = lambda *a: daemon.append(threading.current_thread().daemon) or {
+            "restored": [], "dropped": [], "errors": []}
+        b.compressFolder("/p")
+        for _ in range(100):
+            if daemon and not b.compressState:
+                break
+            S.pump(20)
+        old = [S.talk(k, "/p", NOW, archived=True, merged_into="claude:m", merged_at=NOW - 60) for k in ("one", "two")]
+        b.apply_scan([S.talk("m", "/p", NOW)] + old)
+        b.undoCompress("/p")
+        for _ in range(100):
+            if len(daemon) == 2 and b.compressState.get("/p") != "busy":
+                break
+            S.pump(20)
+        self.assertEqual(daemon, [False, False])
 
     def test_report_says_what_changed_and_goes_with_an_undo(self):
         b = self.b

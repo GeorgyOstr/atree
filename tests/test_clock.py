@@ -275,7 +275,7 @@ class TimersView(ViewCase):
         self.store({"id": "a", "due": 1600}, {"id": "", "due": 5}, None)
         t.reload()
         self.assertEqual([r["id"] for r in t.items], ["a"])
-        with mock.patch.object(timers, "load", side_effect=AssertionError("reloaded")):
+        with mock.patch.object(timers, "_read", side_effect=AssertionError("reloaded")):
             t.reload()
 
     def test_R_tv_02_claim_and_notify(self):
@@ -409,8 +409,20 @@ class TimersView(ViewCase):
         self.assertEqual([r["id"] for r in t.items], ["b"])
         self.assertEqual([x["id"] for x in timers.load()], ["b"])
         with mock.patch.object(timers, "atomic_write", side_effect=OSError("disk full")):
-            t.remove("b")
+            self.assertEqual(t.remove("b"), "can't save timers: disk full")
         self.assertEqual([r["id"] for r in t.items], ["b"])
+        self.assertEqual(t.remove("b"), "")
+
+    def test_unreadable_file_keeps_the_timers_and_retries(self):
+        self.store({"id": "a", "due": 2000})
+        t = self.make()
+        self.store({"id": "a", "due": 2000}, {"id": "b", "due": 3000})
+        os.utime(timers.FILE, ns=(1, 1))
+        with mock.patch.object(timers, "open", side_effect=PermissionError(13, "denied"), create=True):
+            t.reload()
+        self.assertEqual([r["id"] for r in t.items], ["a"])
+        t.reload()
+        self.assertEqual([r["id"] for r in t.items], ["a", "b"])
 
 
 # ---------------------------------------------------------------- calendars list / cache
@@ -683,6 +695,15 @@ class AgendaView(AgendaCase):
             self.assertEqual(len(hits), n_changes, now)
             self.assertEqual(len(a.events), rows)
         self.assertEqual(self.fetches, [])
+
+    def test_zero_length_all_day_event(self):
+        self.clock[0] = ts(9, day=25)
+        self.calendars_file("c1")
+        self.cache_file({"c1": {"at": self.clock[0], "events": [
+            {"uid": "z", "title": "zero", "start": "2026-11-25", "end": "2026-11-25", "allday": True},
+            {"uid": "o", "title": "one", "start": "2026-11-25", "end": "2026-11-26", "allday": True}]}})
+        a = self.make()
+        self.assertEqual(sorted(r["title"] for r in a.events), ["Today", "one", "zero"])
 
     def test_R_ag_04_R_ag_11_R_ag_12_fetch_round(self):
         self.clock[0] = 1000

@@ -75,7 +75,9 @@ Item {
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
 
+    // every pan and zoom by hand goes through here: it ends a running Fit, which would undo it
     function panTo(x, y) {
+        fitAnim.stop()
         world.x = clamp(x, minX, maxX)
         world.y = clamp(y, minY, maxY)
     }
@@ -182,6 +184,7 @@ Item {
         glideX = clamp(bx + dx, minX, maxX)
         glideY = clamp(by + dy, minY, maxY)
         glide.stop()
+        fitAnim.stop()
         gx.to = glideX
         gy.to = glideY
         glide.start()

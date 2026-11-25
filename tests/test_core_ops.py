@@ -391,6 +391,17 @@ class RealAgents(HomeCase):
         with self.assertRaisesRegex(OpError, "archiving OpenCode talks isn't supported"):
             ops.archive("opencode:opencode-fixture")
 
+    def test_an_operation_scans_only_the_talks_agent(self):
+        make_all(self.home, self.project)
+        others = [mock.patch.object(a, "scan", return_value=[]) for a in ops.BY_NAME.values() if a.name != "claude"]
+        scans = [p.start() for p in others]
+        for p in others:
+            self.addCleanup(p.stop)
+        self.assertEqual(ops.rename("claude:claude-fixture", "New name"), "New name")
+        self.assertEqual([m.call_count for m in scans], [0] * len(scans))
+        with self.assertRaisesRegex(OpError, "session nope:x not found"):
+            ops.rename("nope:x", "y")
+
 
 class Resume(HomeCase):
     def test_resume_command(self):
@@ -570,10 +581,18 @@ class FakeProc(HomeCase):
         self.proc_entry(203, "gemini", 1, cmdline=("gemini",))
         os.makedirs(os.path.join(self.proc, "203", "fd"))
         os.symlink("/t/abc-3.json", os.path.join(self.proc, "203", "fd", "9"))
+        write(os.path.join(self.proc, "203", "fdinfo", "9"), "pos:\t0\nflags:\t02102001\nmnt_id:\t1\n")
         self.assertEqual(base.session_pid({"id": "abc-1"}), 200)
         self.assertEqual(base.session_pid({"id": "abc-2"}), 201)
         self.assertEqual(base.session_pid({"id": "abc-3", "path": "/t/abc-3.json"}), 203)
         self.assertIsNone(base.session_pid({"id": "abc-3", "path": None}))
+
+    def test_a_reader_of_the_transcript_is_not_its_agent(self):
+        self.proc_entry(204, "tail", 1, cmdline=("tail", "-f", "/t/abc-4.jsonl"))
+        os.makedirs(os.path.join(self.proc, "204", "fd"))
+        os.symlink("/t/abc-4.jsonl", os.path.join(self.proc, "204", "fd", "3"))
+        write(os.path.join(self.proc, "204", "fdinfo", "3"), "pos:\t0\nflags:\t0100000\nmnt_id:\t1\n")
+        self.assertIsNone(base.session_pid({"id": "abc-4", "path": "/t/abc-4.jsonl"}))
 
 
 class FocusWindow(unittest.TestCase):

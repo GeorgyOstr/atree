@@ -257,6 +257,19 @@ class Run(HomeCase):
         self.assertEqual(u["errors"], ["kept 'Merged 3: Login cookie fix': it has been continued"])
         self.assertIn(key, self.keys())
 
+    def test_undo_keeps_a_talk_continued_with_a_prompt_it_does_not_count(self):
+        r = compress.compress("claude", self.project)
+        key = r["merged"][0]["key"]
+        path = next(s["path"] for s in scan_all() if s["key"] == key)
+        with open(path, "a") as f:  # a prompt opening with a tag is not counted as one
+            f.write(jsonl({"type": "user", "timestamp": TS, "message": {
+                "role": "user", "content": "<task>fix the parser</task> please"}}, said("done")))
+        self.assertEqual(next(s["prompts"] for s in scan_all() if s["key"] == key), 1)
+        u = compress.undo(self.project)
+        self.assertEqual((len(u["restored"]), u["dropped"]), (3, []))
+        self.assertEqual(u["errors"], ["kept 'Merged 3: Login cookie fix': it has been continued"])
+        self.assertIn(key, self.keys())
+
     def test_a_merged_talk_nothing_went_into_is_taken_back(self):
         real = self.ask
 

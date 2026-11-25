@@ -356,8 +356,13 @@ def merge(a, folder, group):
     except Exception as e:
         errors.append(str(e) or type(e).__name__)
         name = new["title"]
+    try:  # how it looks now: Undo drops it only if it still does (a prompt it doesn't count changes it)
+        final = list(_stamp(ops._find(key)))
+    except Exception:  # Undo then goes by the prompt count alone
+        final = None
     return {"key": key, "title": title, "name": name, "from": done, "sources": sources,
-            "brief": rep["brief"] or group.get("why") or "", "lessons": rep["lessons"], "errors": errors}
+            "brief": rep["brief"] or group.get("why") or "", "lessons": rep["lessons"], "errors": errors,
+            "stamp": final}
 
 
 def compress(agent, folder, sessions=None, note=None):
@@ -389,8 +394,10 @@ def compress(agent, folder, sessions=None, note=None):
         errors += m.pop("errors")
         merged.append(m)
     if merged:
+        stamps = {m["key"]: m.pop("stamp") for m in merged}
         # Undo's window starts when the whole compression is done, not when its first group was
-        ops.annotate_all([k for m in merged for k in m["from"]], merged_at=time.time())
+        ops.annotate_all([k for m in merged for k in m["from"]], merged_at=time.time(),
+                         merged_stamps={k: v for k, v in stamps.items() if v is not None})
         _save_report(a, folder, merged, errors)
     return {"merged": merged, "errors": errors}
 
@@ -470,12 +477,18 @@ def undo(folder, now=None):
             errors.append(str(e) or type(e).__name__)
             keep.add(index[k]["merged_into"])  # still the only live copy of that talk
     current = {s["key"]: s for s in scan_all()}
+    stamps = {}
+    for k in old:
+        got = index[k].get("merged_stamps")
+        stamps.update(got if isinstance(got, dict) else {})
     for key in sorted({index[k]["merged_into"] for k in old} - keep):
         s = current.get(key)
         if s is None:
             continue
+        final = stamps.get(key)
+        changed = isinstance(final, list) and _stamp(s) != tuple(final)
         # "live" can be a guess from the file's age (an idle terminal doesn't count): ask for a process
-        if (s.get("prompts") or 0) > 1 or BY_NAME[s["tool"]].live_pid(s):
+        if changed or (s.get("prompts") or 0) > 1 or BY_NAME[s["tool"]].live_pid(s):
             errors.append("kept '%s': it has been continued" % _name(s))
             continue
         try:

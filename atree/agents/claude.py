@@ -4,10 +4,10 @@ import glob
 import json
 import os
 import re
-import shlex
 import shutil
 
 from . import base
+from .. import statusline
 from .base import Agent, OpError
 
 CLAUDE_DIR = base._env("CLAUDE_CONFIG_DIR", os.path.join(base.HOME, ".claude"))
@@ -66,7 +66,12 @@ def _init():
     return {"cwd": None, "first": None, "last": None, "branch": None, "ai": None,
             "custom": None, "first_msg": None, "prompts": 0, "uuids": set(),
             "ext_parent": None, "days": {}, "context": 0, "total": 0,
-            "msg": None, "msg_tokens": 0, "msg_day": None, "tdays": {}, "mids": {}}
+            "msg": None, "msg_tokens": 0, "msg_day": None, "tdays": {}, "mids": {}, "side": False}
+
+
+def _side_init():
+    """A subagent's transcript: every line of it is a side chain, and its usage counts."""
+    return dict(_init(), side=True)
 
 
 def _step(st, line):
@@ -84,15 +89,16 @@ def _step(st, line):
         m = _BRANCH.search(line)
         if m:
             st["branch"] = _unescape(m.group(1))
-    m = _PARENT.search(line)
-    if m and st["ext_parent"] is None:
-        p = m.group(1).decode()
-        if p not in st["uuids"]:
-            st["ext_parent"] = p
-    m = _UUID.search(line)
-    if m:
-        st["uuids"].add(m.group(1).decode())
-    if b'"type":"assistant"' in line and b'"usage":{' in line and b'"isSidechain":true' not in line:
+    if not st["side"]:  # a subagent is never continued or forked: its uuids would only take memory
+        m = _PARENT.search(line)
+        if m and st["ext_parent"] is None:
+            p = m.group(1).decode()
+            if p not in st["uuids"]:
+                st["ext_parent"] = p
+        m = _UUID.search(line)
+        if m:
+            st["uuids"].add(m.group(1).decode())
+    if b'"type":"assistant"' in line and b'"usage":{' in line and (st["side"] or b'"isSidechain":true' not in line):
         usage = line[line.index(b'"usage":{'):]
         ctx = 0
         for rx in _NUMS.values():
@@ -147,6 +153,104 @@ def _finish(st):
     return out
 
 
+def _parse(projects, live):
+    """(session id, path, project dir name, parsed info, stat) of each talk under ``projects``."""
+    parsed, done = [], set()
+    for proj in os.scandir(projects):
+        if not proj.is_dir():
+            continue
+        for path in glob.glob(os.path.join(glob.escape(proj.path), "*.jsonl")):
+            try:
+                info, st = base.cached_lines(path, _init, _step, _finish)
+            except OSError:
+                continue
+            sid = os.path.basename(path)[:-6]
+            if info["first_msg"] is None and info["ai"] is None and sid not in live:
+                continue
+            done.add(path)
+            parsed.append((sid, path, proj.name, _with_subagents(path, info), st))
+    root = os.path.join(projects, "")
+    for gone in [p for p in _merged if p.startswith(root) and p not in done]:
+        _merged.pop(gone, None)
+    return parsed
+
+
+def _subagent_files(companion):
+    """A talk's subagent transcripts: Agent-tool ones, and workflow agents a level down beside
+    their run's journal."""
+    out, dirs = [], [os.path.join(companion, "subagents")]
+    while dirs:
+        try:
+            entries = os.scandir(dirs.pop())
+        except OSError:
+            continue
+        with entries:
+            for e in entries:
+                if e.name.endswith(".jsonl"):
+                    if e.name != "journal.jsonl":
+                        out.append(e.path)
+                elif e.is_dir(follow_symlinks=False):
+                    dirs.append(e.path)
+    return out
+
+
+_merged = {}  # transcript path -> (its info, its subagents' parsed results, the two merged)
+
+
+def _with_subagents(path, info):
+    """``info`` with its subagents' number, tokens and message ids added; a message counts once
+    (a talk resumed under another account brings copies of its subagents along)."""
+    subs = []
+    for p in _subagent_files(path[:-6]):
+        try:
+            subs.append(base.cached_lines(p, _side_init, _step, _finish)[0])
+        except OSError:
+            continue
+    hit = _merged.get(path)
+    if hit and hit[0] is info and len(hit[1]) == len(subs) and all(a is b for a, b in zip(hit[1], subs)):
+        return hit[2]
+    out = dict(info, agents=len(subs))
+    if subs:
+        tdays, mids, tokens = dict(info["tdays"]), dict(info["mids"]), info["tokens"]
+        for sub in subs:
+            tokens += sub["tokens"]
+            for day, n in sub["tdays"].items():
+                tdays[day] = tdays.get(day, 0) + n
+            for mid, (day, n) in sub["mids"].items():
+                if mid in mids:
+                    tdays[day] -= n
+                    tokens -= n
+                else:
+                    mids[mid] = (day, n)
+        out.update(tdays={d: n for d, n in tdays.items() if n > 0}, mids=mids, tokens=tokens)
+    _merged[path] = (info, subs, out)
+    return out
+
+
+def _oldest_first(parsed):
+    return sorted(parsed, key=lambda p: (p[3]["first"] or "", p[0]))
+
+
+def _own_tdays(ordered, counted=None):
+    """{session id: tokens per local day}; ``ordered`` oldest first. A forked talk repeats its
+    parent's messages: each one counts in the earliest talk only. ``counted``: the message ids
+    counted already, added to."""
+    tdays, counted = {}, set() if counted is None else counted
+    for sid, _p, _n, info, _st in ordered:
+        if counted.isdisjoint(info["mids"]):  # the usual case, without a Python loop
+            counted.update(info["mids"])
+            tdays[sid] = {d: n for d, n in info["tdays"].items() if n > 0}
+            continue
+        own = dict(info["tdays"])
+        for mid, (day, n) in info["mids"].items():
+            if mid in counted:
+                own[day] = own.get(day, 0) - n
+            else:
+                counted.add(mid)
+        tdays[sid] = {d: n for d, n in own.items() if n > 0}
+    return tdays
+
+
 def _registered():
     """(session id, pid, record) for each well-formed entry of Claude's process registry."""
     for path in glob.glob(os.path.join(glob.escape(CLAUDE_LIVE), "*.json")):
@@ -162,11 +266,27 @@ def _registered():
             yield sid, pid, rec
 
 
+def _alive(pid, rec):
+    """The registered process still runs: its pid is taken and, when the record says when it
+    started, by a process that started then (a crashed Claude's pid can be reused)."""
+    if not base.pid_alive(pid):
+        return False
+    start = rec.get("procStart")
+    if not isinstance(start, str) or not start.isdigit():
+        return True
+    try:
+        with open(os.path.join(base.PROC, str(pid), "stat"), "rb") as f:
+            fields = f.read().rpartition(b")")[2].split()
+    except OSError:
+        return True
+    return len(fields) < 20 or fields[19].decode() == start  # field 22, the start time
+
+
 def live_sessions():
     """{session id: {"status": str}} for registered Claude processes still running."""
     live = {}
     for sid, pid, rec in _registered():
-        if base.pid_alive(pid):
+        if _alive(pid, rec):
             status = rec.get("status")
             live[sid] = {"status": status if isinstance(status, str) and status else "running"}
     return live
@@ -190,14 +310,7 @@ def statusline_installed():
     except (OSError, ValueError):
         return False
     sl = cfg.get("statusLine") if isinstance(cfg, dict) else None
-    cmd = sl.get("command") if isinstance(sl, dict) else None
-    if not isinstance(cmd, str):
-        return False
-    try:
-        words = shlex.split(cmd)
-    except ValueError:
-        return False
-    return len(words) >= 2 and words[-1] == "--statusline" and os.path.basename(words[-2]) == "atree.py"
+    return statusline.is_ours(sl.get("command") if isinstance(sl, dict) else None)
 
 
 class Claude(Agent):
@@ -213,7 +326,7 @@ class Claude(Agent):
         return "claude --resume %s" % s["id"]
 
     def live_pid(self, s):
-        return next((pid for sid, pid, _ in _registered() if sid == s["id"] and base.pid_alive(pid)), None)
+        return next((pid for sid, pid, rec in _registered() if sid == s["id"] and _alive(pid, rec)), None)
 
     def ask_argv(self):
         return ["claude", "-p", "--no-session-persistence", "--model", "haiku"]
@@ -258,22 +371,9 @@ class Claude(Agent):
         if not os.path.isdir(CLAUDE_PROJECTS):
             return []
         live = live_sessions()
-        parsed = []
-        for proj in os.scandir(CLAUDE_PROJECTS):
-            if not proj.is_dir():
-                continue
-            for path in glob.glob(os.path.join(glob.escape(proj.path), "*.jsonl")):
-                try:
-                    info, st = base.cached_lines(path, _init, _step, _finish)
-                except OSError:
-                    continue
-                sid = os.path.basename(path)[:-6]
-                if info["first_msg"] is None and info["ai"] is None and sid not in live:
-                    continue
-                parsed.append((sid, path, proj.name, info, st))
-        # a forked talk repeats its parent's messages: each message belongs to, and its tokens
-        # count in, the earliest talk only
-        ordered = sorted(parsed, key=lambda p: (p[3]["first"] or "", p[0]))
+        parsed = _parse(CLAUDE_PROJECTS, live)
+        # a forked talk repeats its parent's messages: each message belongs to the earliest talk
+        ordered = _oldest_first(parsed)
         needed = {p[3]["ext_parent"] for p in parsed} - {None}
         owner = {}
         for sid, _p, _n, info, _st in ordered:
@@ -282,22 +382,11 @@ class Claude(Agent):
             for u in needed & info["uuids"]:
                 owner[u] = sid
             needed -= info["uuids"]
-        tdays, counted = {}, set()
-        for sid, _p, _n, info, _st in ordered:
-            own = dict(info["tdays"])
-            for mid, (day, n) in info["mids"].items():
-                if mid in counted:
-                    own[day] = own.get(day, 0) - n
-                else:
-                    counted.add(mid)
-            tdays[sid] = {d: n for d, n in own.items() if n > 0}
+        counted = set()
+        tdays = _own_tdays(ordered, counted)
+        self._counted = counted  # this account's message ids, for unlisted_tdays
         talks = []
         for sid, path, projname, info, st in parsed:
-            companion = path[:-6]
-            try:
-                agents = len(glob.glob(os.path.join(glob.escape(companion), "subagents", "*.jsonl")))
-            except OSError:
-                agents = 0
             prev = owner.get(info["ext_parent"])
             related = [{"key": "claude:" + prev, "kind": "continued"}] if prev and prev != sid else []
             lv = live.get(sid)
@@ -309,10 +398,36 @@ class Claude(Agent):
                 created=base.iso_to_epoch(info["first"]) or st.st_mtime,
                 updated=max(base.iso_to_epoch(info["last"]) or 0, st.st_mtime),
                 prompts=info["prompts"], days=info["days"], branch=info["branch"] or None,
-                size=st.st_size, agents=agents, path=path, related=related,
+                size=st.st_size, agents=info["agents"], path=path, related=related,
                 live=lv is not None, live_status=lv["status"] if lv else None,
                 context=info["context"], tokens=info["tokens"], tdays=tdays[sid]))
         return talks
+
+    def unlisted_tdays(self):
+        """Tokens per local day of the other accounts' talks (~/.claude2, ...); a sibling whose
+        projects dir is this one's (a symlink) or that is a copy of an account (same credentials,
+        or the same messages) is counted once."""
+        from .. import claude_usage
+        seen = {os.path.realpath(CLAUDE_PROJECTS)}
+        owners = {claude_usage._identity(claude_usage._creds(CLAUDE_DIR))} - {None}
+        # message ids this account counts already: the last scan's, else parsed now
+        counted = set(getattr(self, "_counted", ()))
+        if not hasattr(self, "_counted") and os.path.isdir(CLAUDE_PROJECTS):
+            _own_tdays(_oldest_first(_parse(CLAUDE_PROJECTS, ())), counted)
+        out = {}
+        for d in claude_usage.account_dirs(CLAUDE_DIR):
+            projects = os.path.join(d, "projects")
+            real = os.path.realpath(projects)
+            who = claude_usage._identity(claude_usage._creds(d))
+            if real in seen or who in owners or not os.path.isdir(projects):
+                continue
+            seen.add(real)
+            if who is not None:
+                owners.add(who)
+            for days in _own_tdays(_oldest_first(_parse(projects, ())), counted).values():
+                for day, n in days.items():
+                    out[day] = out.get(day, 0) + n
+        return out
 
     def move(self, s, target):
         src = s["path"]

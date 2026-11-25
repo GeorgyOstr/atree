@@ -47,6 +47,8 @@ class Accounts(unittest.TestCase):
         talks = [{"tool": "claude", "tdays": {"2026-11-19": 5, "2026-11-13": 7, "2026-11-12": 100}},
                  {"tool": "codex", "tdays": {"2026-11-18": 3}}]
         self.assertEqual(L.week_tokens(talks, today), {"claude": 12, "codex": 3})
+        other = {"claude": {"2026-11-18": 1000, "2026-11-01": 9}, "gemini": {"2026-11-19": 4}}
+        self.assertEqual(L.week_tokens(talks, today, other), {"claude": 1012, "codex": 3, "gemini": 4})
 
 
 class Fixes(unittest.TestCase):
@@ -119,6 +121,21 @@ class Fixes(unittest.TestCase):
         with mock.patch("atree.statusline.limits", return_value=saved):
             got = claude_usage.account(self.dir, NOW + 400, down)
         self.assertEqual([b["used"] for b in got["bars"]], [20.0])
+
+    def test_a_failed_call_is_reported_once_per_cause(self):
+        import io
+        from contextlib import redirect_stdout
+        def fail(msg):
+            def call(token):
+                raise OSError(msg)
+            return call
+        out = io.StringIO()
+        with redirect_stdout(out):
+            for i, why in enumerate(("HTTP Error 401: Unauthorized",) * 2 + ("offline",)):
+                claude_usage.account(self.dir, NOW + i * claude_usage.BACKOFF, fail(why))
+        self.assertEqual(out.getvalue().splitlines(), [
+            "atree: claude1's usage can't be fetched: HTTP Error 401: Unauthorized",
+            "atree: claude1's usage can't be fetched: offline"])
 
     def test_failure_with_nothing_known_backs_off(self):
         calls = []

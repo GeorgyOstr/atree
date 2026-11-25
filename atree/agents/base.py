@@ -16,6 +16,7 @@ def _env(name, default):
 HOME = os.path.expanduser("~")
 DATA = os.path.join(_env("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "atree")
 BACKUPS = os.path.join(DATA, "backups")
+BACKUP_DAYS = 30  # a backup older than this goes when the next one is made
 
 TAIL = 64  # bytes of fingerprint kept before the committed offset
 
@@ -36,6 +37,10 @@ class Agent:
 
     def scan(self):
         return []
+
+    def unlisted_tdays(self):
+        """Tokens per local day spent in talks scan() doesn't list (another account's)."""
+        return {}
 
     def resume_command(self, s):
         raise OpError("%s sessions can't be resumed from here" % self.label)
@@ -205,11 +210,20 @@ def session_pid(s):
             continue
         for fd in fds:
             try:
-                if os.readlink(os.path.join(fd_dir, fd)) == path:
+                if os.readlink(os.path.join(fd_dir, fd)) == path and _writes(pid, fd):
                     return pid
             except OSError:
                 pass
     return None
+
+
+def _writes(pid, fd):
+    """Process ``pid`` opened ``fd`` for writing: an agent does, a viewer (tail -f, less) doesn't."""
+    with open(os.path.join(PROC, str(pid), "fdinfo", fd), "rb") as f:
+        for line in f:
+            if line.startswith(b"flags:"):
+                return (int(line.split()[1], 8) & os.O_ACCMODE) in (os.O_WRONLY, os.O_RDWR)
+    return False
 
 
 def stat_key(st):
@@ -368,7 +382,19 @@ def backup(paths, label):
             shutil.copytree(p, target, dirs_exist_ok=True, symlinks=True)
         elif os.path.isfile(p):
             shutil.copy2(p, target)
+    _prune_backups(time.time() - BACKUP_DAYS * 86400)
     return dest
+
+
+def _prune_backups(before):
+    """Remove the backups last written before ``before`` (epoch seconds)."""
+    for e in os.scandir(BACKUPS):
+        try:
+            time.strptime(e.name[:16], "%Y%m%d-%H%M%S-")
+            if e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < before:
+                shutil.rmtree(e.path, ignore_errors=True)
+        except (ValueError, OSError):  # not one of ours, or gone meanwhile
+            continue
 
 
 def remap(value, old, new):

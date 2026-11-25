@@ -116,6 +116,28 @@ test('a widget that keeps dying at start is respawned less and less often', () =
     ext.disable();
 });
 
+test('a respawn that fails to start is retried with the same back-off', () => {
+    const w = withConfig(GOOD, {wayland: true});
+    const ext = w.make();
+    ext.enable();
+    const client = w.Meta.WaylandClient;
+    const real = client.new_subprocess;
+    client.new_subprocess = () => {
+        throw new Error('python is gone');
+    };
+    w.procs[0].exit();
+    w.advance(5000);
+    assert.equal(w.launches.length, 1);
+    assert.ok(w.errors.some(e => /python is gone/.test(e)));
+    client.new_subprocess = real;
+    w.advance(9999);
+    assert.equal(w.launches.length, 1);
+    w.advance(1);
+    assert.equal(w.launches.length, 2);
+    ext.disable();
+    assert.equal(w.pending(), 0);
+});
+
 test('re-enabling starts the respawn back-off over', () => {
     const w = withConfig(GOOD);
     const ext = w.make();

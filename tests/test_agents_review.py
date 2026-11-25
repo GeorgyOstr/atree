@@ -1,9 +1,11 @@
 """Adapter regressions: appends, prompt blocks, liveness, index checks, usage and backups."""
+import io
 import json
 import os
 import sqlite3
 import time
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from support import HomeCase, TS, jsonl, make_codex, write
@@ -134,8 +136,11 @@ class CodexReview(HomeCase):
         with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
             self.assertIs(codex._index(), good)  # the last good read, not an empty one
         codex._index_cache.update(key=None, value=None)
-        with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
+        out = io.StringIO()
+        with mock.patch.object(codex.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")), \
+                redirect_stdout(out):
             self.assertEqual(codex._index(), ({}, {}))
+        self.assertEqual(out.getvalue(), "atree: %s: locked\n" % codex.CODEX_DB)  # not silently empty
         self.assertIsNone(codex._index_cache["key"])
         with mock.patch.object(codex.sqlite3, "connect", side_effect=real) as connect:
             self.assertIn("known", codex._index()[0])  # retried once the lock clears
@@ -185,6 +190,19 @@ class BackupReview(HomeCase):
         self.assertNotEqual(first, second)
         with open(os.path.join(first, "t.jsonl")) as f:
             self.assertEqual(f.read(), "one\n")
+
+    def test_old_backups_go_when_a_new_one_is_made(self):
+        p = write(self.path("t.jsonl"), "one\n")
+        backups = {}
+        for name, age in (("20250101-000000-move-a", 400), ("20261101-000000-move-b", 1), ("notes", 400)):
+            backups[name] = write(os.path.join(base.BACKUPS, name, "t.jsonl"), "x")
+            t = time.time() - age * 86400
+            os.utime(os.path.dirname(backups[name]), (t, t))
+        old, recent, other = backups.values()
+        new = base.backup([p], "move-c")
+        self.assertFalse(os.path.exists(os.path.dirname(old)))
+        for kept in (recent, other, os.path.join(new, "t.jsonl")):
+            self.assertTrue(os.path.exists(kept), kept)
 
 
 if __name__ == "__main__":
