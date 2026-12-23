@@ -42,6 +42,12 @@ class Agent:
         """Tokens per local day spent in talks scan() doesn't list (another account's)."""
         return {}
 
+    def running(self, talks):
+        """(agents, subagents) running now; ``talks``: what scan() just returned."""
+        live = [t for t in talks if t["live"]]
+        subs = sum(1 for t in live if t["parent"])
+        return len(live) - subs, subs
+
     def resume_command(self, s):
         raise OpError("%s sessions can't be resumed from here" % self.label)
 

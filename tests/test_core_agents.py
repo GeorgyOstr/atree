@@ -2,12 +2,13 @@
 import json
 import os
 import shutil
+import subprocess
 import sqlite3
 import time
 import unittest
 from unittest import mock
 
-from support import (HomeCase, TS, jsonl, make_all, make_claude, make_codex, read, tree_state, write)
+from support import (MTIME, HomeCase, TS, jsonl, make_all, make_claude, make_codex, read, tree_state, write)
 
 from atree import ops, scan
 from atree.agents import AGENTS, OpError, base, claude, codex, copilot, gemini, opencode
@@ -161,6 +162,47 @@ class ClaudeTests(HomeCase):
             [t] = claude.Claude().scan()
         out.assert_not_called()
         self.assertEqual((t["prompts"], t["first_msg"], t["path"]), (1, "ok", p))
+
+    def test_running_counts_every_account_and_only_working_subagents(self):
+        said = lambda stop, *content: {"type": "assistant", "isSidechain": True,  # noqa: E731
+                                       "message": {"content": list(content), "stop_reason": stop}}
+        got = lambda *content: {"type": "user", "isSidechain": True, "message": {"content": list(content)}}  # noqa: E731
+        use = lambda name: {"type": "tool_use", "id": "toolu_1", "name": name, "input": {}}  # noqa: E731
+        result = {"tool_use_id": "toolu_1", "type": "tool_result", "content": "ok"}
+        text = {"type": "text", "text": "done"}
+        cases = {  # name: (still at work, its transcript)
+            "tool": (1, [said("tool_use", use("Bash"))]),
+            "thinks": (1, [said("tool_use", use("Bash")), got(result)]),
+            "resumed": (1, [said("end_turn", text), got({"type": "text", "text": "go on"})]),
+            "refused": (1, [said("tool_use", use("StructuredOutput")), got(dict(result, is_error=True))]),
+            "ended": (0, [said("end_turn", text)]),
+            "handed": (0, [said("tool_use", use("SubagentHandback")), got(result)]),
+            "structured": (0, [said("tool_use", use("StructuredOutput")), got(result)]),
+            "stopped": (0, [said("tool_use", use("Bash")),
+                            got({"type": "text", "text": "[Request interrupted by user for tool use]"})]),
+        }
+        write(self.path(".claude2", ".credentials.json"), "{}")
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        for account, sid, pid in ((".claude", "a", os.getpid()), (".claude2", "b", child.pid)):
+            write(self.path(account, "sessions", "1.json"),
+                  json.dumps({"sessionId": sid, "pid": pid, "startedAt": (MTIME - 10) * 1000}))
+        subs = self.path(".claude2", "projects", "-w", "b", "subagents")
+        for name, (working, records) in cases.items():
+            p = write(os.path.join(subs, "agent-x.jsonl"), jsonl(*records))
+            with self.subTest(name):
+                self.assertEqual(claude.Claude().running([]), (2, working))
+            os.unlink(p)
+        write(os.path.join(subs, "agent-cut.jsonl"), jsonl(*cases["tool"][1]), mtime=MTIME - 20)
+        write(os.path.join(subs, "workflows", "wf_1", "agent-w.jsonl"), jsonl(*cases["tool"][1]))
+        write(self.path(".claude2", "projects", "-w", "dead", "subagents", "agent-d.jsonl"), jsonl(*cases["tool"][1]))
+        self.assertEqual(claude.Claude().running([]), (2, 1))
+
+    def test_running_of_other_agents_comes_from_their_live_talks(self):
+        talks = [base.talk("codex", "a", live=True), base.talk("codex", "b", live=True, parent="codex:a"),
+                 base.talk("codex", "c")]
+        self.assertEqual(codex.Codex().running(talks), (1, 1))
 
     def test_empty_shell_skipped_and_continuation(self):
         write(self.path(".claude", "projects", "-w", "empty.jsonl"), jsonl({"type": "custom-title", "customTitle": "x"}))

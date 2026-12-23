@@ -21,7 +21,8 @@ Desktop Icons NG (the widget leaves its icons clickable). The widget needs GNOME
 ## What it does
 
 - **Tree** of folders with one card of talks each; cards fold, show a compact list or
-  the full list. Running talks get a green dot.
+  the full list. Running talks get a green dot. The top left corner counts every agent and
+  subagent running now, whatever the filters show (Claude: in all of its accounts).
 - **Resume** a talk in your default terminal; a running one is raised in its terminal window
   instead (needs the GNOME extension on Wayland) or attached from tmux or screen, **move** Claude and Codex talks to another
   folder (their transcripts are rewritten, with a backup first), **archive** talks into

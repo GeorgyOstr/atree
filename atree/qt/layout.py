@@ -428,6 +428,15 @@ def _build(d, label, is_root, kids, ctx):
     return _Node("dir", d.path, shown, children=packed, items=items, name=name)
 
 
+def running_text(running):
+    """Everything running now, whatever the filters show: "running in total: 2 agents · 5 subagents"."""
+    if not running:
+        return ""
+    agents, subs = (sum(n) for n in zip(*running.values()))
+    return "running in total: %d agent%s · %d subagent%s" % (
+        agents, "" if agents == 1 else "s", subs, "" if subs == 1 else "s")
+
+
 def _stats(items, now):
     live = sum(1 for t, _ in items if t.get("live"))
     last = max((t.get("updated") or 0 for t, _ in items), default=0)

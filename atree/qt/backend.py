@@ -25,10 +25,11 @@ TASK_LINGER = 5000  # ms a ticked task stays in the list before it is removed
 
 
 def collect():
-    """One refresh: scanned talks plus archive-index entries, and adapter errors."""
+    """One refresh: scanned talks plus archive-index entries, adapter errors, and scan_all's
+    ``spent`` and ``running``."""
     from atree.scan import scan_all
-    errors, spent = [], {}
-    talks = scan_all(errors, spent)
+    errors, spent, running = [], {}, {}
+    talks = scan_all(errors, spent, running)
     for t in talks:
         t["archived"] = False
     try:
@@ -41,7 +42,7 @@ def collect():
         # mid-archive/restore (or after a failed removal) the files are still there: the scan wins
         if isinstance(entry, dict) and key not in scanned:
             talks.append(dict(entry, key=key, archived=True, live=False, live_status=None))
-    return talks, errors, spent
+    return talks, errors, spent, running
 
 
 def fetch_usage(force=False):
@@ -134,6 +135,7 @@ class Backend(QObject):
         self.drop_path = ""
         self._visible = []
         self._stats = "0 talks · 0 running · 0 total"
+        self._running = ""
         self._activity = L.activity_grid([], [], self._today())
         self._agents = []
         self._details = {}
@@ -265,9 +267,10 @@ class Backend(QObject):
         else:
             self.apply_scan(*result)
 
-    def apply_scan(self, talks, errors=(), spent=None, failure=None):
+    def apply_scan(self, talks, errors=(), spent=None, running=None, failure=None):
         """Scan completion (also the seam tests feed synthetic results through); ``spent``:
-        {agent: tokens per day} of talks not listed (another account's)."""
+        {agent: tokens per day} of talks not listed (another account's);
+        ``running``: {agent: (agents, subagents) running now}, theirs included."""
         self._scanning = False
         # each error is shown once while it lasts; one that goes away and comes back is shown again
         if failure is not None:
@@ -281,6 +284,7 @@ class Backend(QObject):
         self._seen_errors = current
         if failure is None:
             talks, spent = list(talks), dict(spent or {})
+            self._running = L.running_text(running)
             minute = int(self.clock() // 60)  # age labels and the age filter have minute resolution
             before = dict(self.ranks.as_dict())
             same = (talks == self.talks and spent == self._spent and minute == self._scan_minute
@@ -295,6 +299,7 @@ class Backend(QObject):
             self.ranks.update(self.talks, self.mono())
             if not same or self.ranks.as_dict() != before:
                 self._rebuild(passive=not self._after_op)
+            self._announce()  # the running totals can change alone
             self._update_compress()
         if self._scan_queued:
             self._scan_queued = False
@@ -362,7 +367,7 @@ class Backend(QObject):
             model.sync(self.shown.rows.get(path, []))
 
     def _announce(self):
-        state = (self._stats, self.shown.width, self.shown.height,
+        state = (self._stats, self._running, self.shown.width, self.shown.height,
                  json.dumps(self._filters, sort_keys=True), len(self.selection),
                  json.dumps(self._activity, sort_keys=True), json.dumps(self._agents),
                  json.dumps(self._search_agent()), json.dumps(self._talk_agent()),
@@ -397,6 +402,7 @@ class Backend(QObject):
 
     nodeModel = Property(QObject, _get_nodes, constant=True)
     stats = Property(str, lambda self: self._stats, notify=changed)
+    running = Property(str, lambda self: self._running, notify=changed)
     contentWidth = Property(float, lambda self: float(self.shown.width), notify=changed)
     contentHeight = Property(float, lambda self: float(self.shown.height), notify=changed)
     layoutPending = Property(bool, lambda self: self.layout_pending, notify=changed)

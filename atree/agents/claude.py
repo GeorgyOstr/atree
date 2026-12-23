@@ -21,6 +21,9 @@ _BRANCH = re.compile(rb'"gitBranch":' + _STR)
 _UUID = re.compile(rb'"uuid":"([0-9a-f-]{36})"')
 _PARENT = re.compile(rb'"parentUuid":"([0-9a-f-]{36})"')
 _MSG_ID = re.compile(rb'"id":"(msg_(?:[^"\\]|\\.)*)"')
+_STOP = re.compile(rb'"stop_reason":"(?:end_turn|stop_sequence|max_tokens|refusal)"')
+# the tools a subagent hands its answer over with: it ends on their result, with no closing text
+_REPORT = re.compile(rb'"type":"tool_use","id":' + _STR + rb',"name":"(?:SubagentHandback|StructuredOutput)"')
 _NUMS = {k: re.compile(rb'"' + k + rb'":(\d+)') for k in (
     b"input_tokens", b"cache_creation_input_tokens", b"cache_read_input_tokens", b"output_tokens")}
 
@@ -66,7 +69,8 @@ def _init():
     return {"cwd": None, "first": None, "last": None, "branch": None, "ai": None,
             "custom": None, "first_msg": None, "prompts": 0, "uuids": set(),
             "ext_parent": None, "days": {}, "context": 0, "total": 0,
-            "msg": None, "msg_tokens": 0, "msg_day": None, "tdays": {}, "mids": {}, "side": False}
+            "msg": None, "msg_tokens": 0, "msg_day": None, "tdays": {}, "mids": {}, "side": False,
+            "ended": False, "report": None}
 
 
 def _side_init():
@@ -74,7 +78,23 @@ def _side_init():
     return dict(_init(), side=True)
 
 
+def _side_ended(st, line):
+    """Note whether a subagent is through after this line: its turn ended, its answer was handed
+    over, or it was interrupted. Any later message means it works again."""
+    if b'"type":"assistant"' in line:
+        st["ended"] = _STOP.search(line) is not None
+        m = _REPORT.search(line)
+        if m:
+            st["report"] = m.group(1)
+    elif b'"type":"user"' in line:
+        st["ended"] = (b'"text":"[Request interrupted by user' in line
+                       or st["report"] is not None and b'"tool_use_id":"' + st["report"] + b'"' in line
+                       and b'"is_error":true' not in line)
+
+
 def _step(st, line):
+    if st["side"]:
+        _side_ended(st, line)
     if st["cwd"] is None:
         m = _CWD.search(line)
         if m:
@@ -142,7 +162,7 @@ def _spend(tdays, mids, mid, iso_ts, n):
 
 def _finish(st):
     out = {k: st[k] for k in ("cwd", "first", "last", "branch", "ai", "custom",
-                              "first_msg", "prompts", "ext_parent", "context")}
+                              "first_msg", "prompts", "ext_parent", "context", "ended")}
     out["days"] = dict(st["days"])
     out["uuids"] = frozenset(st["uuids"])
     out["tokens"] = st["total"] + st["msg_tokens"]
@@ -251,9 +271,10 @@ def _own_tdays(ordered, counted=None):
     return tdays
 
 
-def _registered():
-    """(session id, pid, record) for each well-formed entry of Claude's process registry."""
-    for path in glob.glob(os.path.join(glob.escape(CLAUDE_LIVE), "*.json")):
+def _registered(folder=None):
+    """(session id, pid, record) for each well-formed entry of Claude's process registry
+    (``folder``: another account's)."""
+    for path in glob.glob(os.path.join(glob.escape(folder or CLAUDE_LIVE), "*.json")):
         try:
             with open(path, "rb") as f:
                 rec = json.load(f)
@@ -290,6 +311,21 @@ def live_sessions():
             status = rec.get("status")
             live[sid] = {"status": status if isinstance(status, str) and status else "running"}
     return live
+
+
+def _running_subagents(projects, sid, rec):
+    """How many subagents of the live session ``sid`` are at work. One not written to since the
+    process started was cut off with an earlier process."""
+    started = base.num(rec.get("startedAt")) / 1000
+    n = 0
+    for companion in glob.glob(os.path.join(glob.escape(projects), "*", glob.escape(sid))):
+        for p in _subagent_files(companion):
+            try:
+                if os.stat(p).st_mtime >= started:
+                    n += not base.cached_lines(p, _side_init, _step, _finish)[0]["ended"]
+            except OSError:
+                continue
+    return n
 
 
 def encode(cwd):
@@ -428,6 +464,19 @@ class Claude(Agent):
                 for day, n in days.items():
                     out[day] = out.get(day, 0) + n
         return out
+
+    def running(self, talks):
+        """Every account's Claude processes, not only the listed ones, and their subagents."""
+        from .. import claude_usage
+        pids, subs = set(), 0
+        for d in claude_usage.account_dirs(CLAUDE_DIR):
+            own = d == CLAUDE_DIR
+            projects = CLAUDE_PROJECTS if own else os.path.join(d, "projects")
+            for sid, pid, rec in _registered(None if own else os.path.join(d, "sessions")):
+                if pid not in pids and _alive(pid, rec):  # a copied config dir repeats the entries
+                    pids.add(pid)
+                    subs += _running_subagents(projects, sid, rec)
+        return len(pids), subs
 
     def move(self, s, target):
         src = s["path"]

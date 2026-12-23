@@ -388,10 +388,22 @@ Item {
     }
 
     Text {
+        id: statsText
         x: 10
         y: 10
         z: 5
         text: backend.stats + (backend.selectedCount > 1 ? "   ·   " + backend.selectedCount + " selected" : "")
+        textFormat: Text.PlainText
+        font.pixelSize: 12
+        color: Theme.dim
+    }
+
+    Text {
+        objectName: "runningTotals"
+        x: statsText.x + statsText.width + 24
+        y: 10
+        z: 5
+        text: backend.running
         textFormat: Text.PlainText
         font.pixelSize: 12
         color: Theme.dim

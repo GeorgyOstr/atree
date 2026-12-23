@@ -147,7 +147,7 @@ class ScanTest(unittest.TestCase):
         t = S.talk("a", "/p", NOW)
         with mock.patch("atree.scan.scan_all", return_value=[dict(t)]), \
                 mock.patch.object(ops, "archived", side_effect=ops.OpError("the archive index can't be read")):
-            talks, errors, _spent = backend_mod.collect()
+            talks, errors, _spent, _running = backend_mod.collect()
         self.assertEqual([x["key"] for x in talks], ["claude:a"])
         self.assertEqual(errors, ["the archive index can't be read"])
 
@@ -156,6 +156,18 @@ class ScanTest(unittest.TestCase):
         b.apply_scan([S.talk("a", "/p", NOW, live=True), S.talk("b", "/p", NOW),
                       S.talk("c", "/p", NOW, archived=True)])
         self.assertEqual(b.stats, "2 talks · 1 running · 3 total")
+
+    def test_running_totals_update_on_their_own(self):
+        b = backend()
+        talks = [S.talk("a", "/p", NOW)]
+        b.apply_scan(talks)
+        self.assertEqual(b.running, "")
+        seen = []
+        b.changed.connect(lambda: seen.append(b.running))
+        b.apply_scan(talks, running={"claude": (2, 5), "codex": (1, 0)})
+        b.apply_scan(talks, running={"claude": (1, 1), "codex": (0, 0)})
+        self.assertEqual(seen, ["running in total: 3 agents · 5 subagents",
+                                "running in total: 1 agent · 1 subagent"])
 
 
 class HoldTest(unittest.TestCase):
